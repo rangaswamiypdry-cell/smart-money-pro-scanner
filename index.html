@@ -1,4 +1,909 @@
-<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Smart Trade BTST Pro V2</title><style>
-*{box-sizing:border-box}body{margin:0;background:#080f1d;color:#e8efff;font:15px system-ui}main{max-width:1100px;margin:auto;padding:16px}header{border-bottom:1px solid #29384d;padding:16px 0}h1{font-size:24px;margin:0;color:#55e5bb}h2{font-size:18px}small,.muted{color:#9baec7}section,.tile,article{background:#111e30;border:1px solid #29384d;border-radius:12px;padding:14px;margin:12px 0}input,button{font:inherit;padding:12px;border-radius:8px;border:1px solid #344761}input{background:#080f1d;color:white;width:100%;margin:5px 0}button{background:#146b58;color:white;cursor:pointer;margin:5px 4px 5px 0}button:disabled{opacity:.5}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(135px,1fr));gap:8px}.tile{margin:0}.value{font-size:19px;font-weight:700;overflow-wrap:anywhere}.green{color:#55e5bb}.red{color:#ff8585}.amber{color:#ffcf77}article{background:#0b1627}p{overflow-wrap:anywhere}details{margin-top:10px}summary{cursor:pointer}#message{white-space:pre-wrap}label{display:block;color:#b8c9df}footer{padding:20px 0;color:#9baec7}</style></head><body><main><header><h1>SMART TRADE BTST PRO V2</h1><p class="muted">NSE F&O • LIVE UPSTOX DATA • MANUAL TRADE ONLY</p><span id="clock"></span></header><section><h2>Server connection</h2><label>Render backend URL<input id="url" type="url" value="https://smart-money-pro-scanner-1.onrender.com" readonly></label><label>Scanner API key<input id="key" type="password" autocomplete="off" placeholder="SCANNER_API_KEY"></label><button id="connect">Connect / Refresh</button><button id="scan">Manual Scan</button><button id="disconnect">Disconnect</button><p id="message" role="status">Backend URL is configured. Enter your scanner API key.</p><small>Auto refresh: 30 seconds while connected. API key stays in this page's memory.</small></section><h2>Server Health & Scanner Status</h2><div id="health" class="grid"></div><section><h2>BTST Live Signals <span id="count"></span></h2><p class="muted">Scan window: 3:20–3:28 PM IST • Maximum 1 signal/day • News confirmation required</p><div id="signals">Not connected</div></section><section><h2>Next Day Profit Booking</h2><p class="muted">Exit review only. Estimated P&L excludes charges; no order is executed.</p><div id="profit">Not connected</div></section><section><h2>Live Alerts</h2><div id="alerts">Not connected</div></section><section><h2>Scanner Errors</h2><div id="errors">Not connected</div></section><footer>Overnight gaps can exceed stop loss. Signals are not guaranteed profits.</footer></main><script>
-'use strict';const $=id=>document.getElementById(id);const BACKEND_URL='https://smart-money-pro-scanner-1.onrender.com';let base='',key='',busy=false,session=0;const fmt=v=>v===null||v===undefined?'—':typeof v==='boolean'?(v?'YES':'NO'):String(v);const money=v=>v==null?'—':'₹'+Number(v).toLocaleString('en-IN',{maximumFractionDigits:2});const time=v=>v&&Number.isFinite(Date.parse(v))?new Date(v).toLocaleString('en-IN',{timeZone:'Asia/Kolkata'}):'—';function el(tag,value,cls){const n=document.createElement(tag);n.textContent=fmt(value);if(cls)n.className=cls;return n}function grid(parent,fields){const g=el('div','','grid');for(const [k,v] of fields){const t=el('div','','tile');t.append(el('small',k),el('div',v,'value'));g.append(t)}parent.append(g)}function health(h){$('health').replaceChildren();grid($('health'),[['Server',h.status],['Version',h.version],['Upstox token',h.tokenConfigured],['API key configured',h.apiKeyConfigured],['News configured',h.newsConfigured],['News available',h.newsAvailable],['Instruments ready',h.instrumentReady],['Stocks',h.stocks],['Options',h.options],['Indexes',h.indexes],['RAM',h.ramMB+' MB'],['Scanner',h.running?'SCANNING':h.loading?'LOADING':'IDLE'],['Total signals',h.totalSignals],['Last scan',time(h.lastScan)],['Master date',h.masterDate],['Auto order',h.autoOrder],['Last error',h.lastError]])}function render(id,rows,profit=false){const p=$(id);p.replaceChildren();if(!Array.isArray(rows)||!rows.length){p.append(el('p','No records available.','muted'));return}for(const s of rows){const a=el('article','');a.append(el('h2',`${fmt(s.symbol)} • ${fmt(profit?s.reason:s.signal)}`,profit?(s.estimatedPnL>=0?'green':'red'):s.optionType==='CE'?'green':'red'),el('p',s.optionSymbol));grid(a,profit?[['Strike',s.strike],['Entry',money(s.entry)],['Exit bid',money(s.exitPrice)],['Estimated P&L',money(s.estimatedPnL)],['Profit %',s.profitPercent],['Quantity',s.quantity],['Profit points',s.profitPoints],['Action',s.action],['Trade date',s.tradeDate],['Exit date',s.exitDate],['Alert',time(s.alertTime)],['Order executed',s.orderExecuted]]:[['Strike',s.strike],['Expiry',s.expiry],['Entry',money(s.entry)],['SL',money(s.stopLoss)],['Target 1',money(s.target1)],['Target 2',money(s.target2)],['Premium',money(s.premium)],['Bid / Ask',`${money(s.bid)} / ${money(s.ask)}`],['Delta',s.delta],['Spread %',s.spread],['Quantity',s.quantity],['Capital required',money(s.premiumCost)],['Target 1 profit',money(s.target1Profit)],['Target 2 profit',money(s.target2Profit)],['Planned risk',money(s.riskPerLot)],['Premium at risk',money(s.maxPremiumLoss)],['Futures OI',s.oi],['Previous OI',s.previousOI],['Change OI',s.changeOI],['EMA cross',s.emaCross],['Price change %',s.priceChangePercent],['OI change %',s.oiChangePercent],['Option OI',s.optionOI],['Option volume',s.optionVolume],['Volume ratio',s.volumeRatio],['EMA 9 / 15',`${fmt(s.ema9)} / ${fmt(s.ema15)}`],['Conditions',fmt(s.conditionCount)+'/5'],['News',s.newsSentiment],['Gap expectation',s.gapExpectation],['Trade date',s.tradeDate],['Candle',time(s.candleTime)],['Quote fetched',time(s.quoteFetchedAt)],['Live premium',money(s.livePremium)],['Live bid',money(s.liveBid)],['Estimated P&L',money(s.liveProfit)],['Exit status',s.profitBookingStatus]]);if(!profit&&Array.isArray(s.headlines)){const d=el('details','');d.append(el('summary','News headlines'));for(const n of s.headlines)d.append(el('p',`${fmt(n.sentiment)} • ${fmt(n.headline)} • ${time(n.publishedAt)}`));a.append(d)}p.append(a)}}async function get(path,auth=true){const r=await fetch(base+path,{headers:auth?{'x-api-key':key}:{},cache:'no-store',signal:AbortSignal.timeout(path.endsWith('/scan')?600000:90000)});if(!r.ok)throw Error(path+' HTTP '+r.status);return r.json()}async function refresh(){if(!base||busy)return;busy=true;const sid=session;try{const h=await get('/health',false);if(sid!==session)return;health(h);const results=await Promise.allSettled(['/api/market/status','/api/market/signals','/api/market/profit-booking','/api/market/alerts'].map(p=>get(p)));if(sid!==session)return;const [st,si,pr,al]=results;if(st.status==='fulfilled'){health(st.value);$('errors').replaceChildren(...(st.value.errors||[]).map(e=>el('p',time(e.time)+' • '+e.message)));if(!$('errors').children.length)$('errors').textContent='No reported errors';}else $('errors').textContent='Status unavailable';for(const [r,id,field] of [[si,'signals','signals'],[pr,'profit','profitBooking'],[al,'alerts','alerts']]){if(r.status==='fulfilled')render(id,r.value[field],id==='profit');else $(id).textContent='Unavailable: '+r.reason.message;} $('count').textContent=si.status==='fulfilled'?'('+si.value.total+')':'';$('message').textContent=results.every(r=>r.status==='fulfilled')?'Connected • Updated '+time(new Date().toISOString()):'Health reachable; '+results.filter(r=>r.status==='rejected').map(r=>r.reason.message).join(' | ')+' — check API key and CORS.';}catch(e){if(sid===session){$('message').textContent='Connection error: '+e.message+' — check URL, CORS or server sleep.';for(const id of ['health','signals','profit','alerts','errors'])$(id).textContent='Data unavailable';$('count').textContent='';}}finally{busy=false}}$('connect').onclick=()=>{if(busy)return;try{key=$('key').value.trim();if(!key)throw Error('Enter SCANNER_API_KEY');base=BACKEND_URL;session++;refresh()}catch(e){$('message').textContent=e.message}};$('disconnect').onclick=()=>{session++;base='';key='';$('key').value='';for(const id of ['health','signals','profit','alerts','errors'])$(id).textContent='Disconnected';$('count').textContent='';$('message').textContent='Disconnected';};$('scan').onclick=async()=>{if(!base||!key||busy)return;busy=true;const sid=session;$('scan').disabled=true;try{$('message').textContent='Requesting scan…';const r=await get('/api/market/scan');if(sid===session)$('message').textContent='Scan result: '+fmt(r.status)+(r.message?' • '+r.message:'');}catch(e){if(sid===session)$('message').textContent=e.message;}finally{busy=false;$('scan').disabled=false;if(sid===session)setTimeout(refresh,4000)}};setInterval(refresh,30000);function clock(){$('clock').textContent=new Date().toLocaleString('en-IN',{timeZone:'Asia/Kolkata'})+' IST'}clock();setInterval(clock,1000);
-</script></body></html>
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport"
+content="width=device-width,initial-scale=1">
+
+<title>SMART TRADE BTST PRO V2</title>
+
+<style>
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  background: #080f1d;
+  color: #e8efff;
+  font: 15px system-ui;
+}
+
+main {
+  max-width: 1100px;
+  margin: auto;
+  padding: 16px;
+}
+
+header {
+  border-bottom: 1px solid #29384d;
+  padding: 16px 0;
+}
+
+h1 {
+  font-size: 24px;
+  margin: 0;
+  color: #55e5bb;
+}
+
+h2 {
+  font-size: 18px;
+}
+
+small, .muted {
+  color: #9baec7;
+}
+
+section, .tile, article {
+  background: #111e30;
+  border: 1px solid #29384d;
+  border-radius: 12px;
+  padding: 14px;
+  margin: 12px 0;
+}
+
+input, button {
+  font: inherit;
+  padding: 12px;
+  border-radius: 8px;
+  border: 1px solid #344761;
+}
+
+input {
+  background: #080f1d;
+  color: white;
+  width: 100%;
+  margin: 5px 0;
+}
+
+button {
+  background: #146b58;
+  color: white;
+  cursor: pointer;
+  margin: 5px 4px 5px 0;
+}
+
+button:disabled {
+  opacity: 0.5;
+}
+
+.grid {
+  display: grid;
+  grid-template-columns:
+  repeat(auto-fit,minmax(135px,1fr));
+  gap: 8px;
+}
+
+.tile {
+  margin: 0;
+}
+
+.value {
+  font-size: 19px;
+  font-weight: 700;
+  overflow-wrap: anywhere;
+}
+
+.green {
+  color: #55e5bb;
+}
+
+.red {
+  color: #ff8585;
+}
+
+.amber {
+  color: #ffcf77;
+}
+
+article {
+  background: #0b1627;
+}
+
+p {
+  overflow-wrap: anywhere;
+}
+
+details {
+  margin-top: 10px;
+}
+
+summary {
+  cursor: pointer;
+}
+
+#message {
+  white-space: pre-wrap;
+}
+
+label {
+  display: block;
+  color: #b8c9df;
+}
+
+footer {
+  padding: 20px 0;
+  color: #9baec7;
+}
+
+</style>
+</head>
+
+<body>
+
+<main>
+
+<header>
+
+<h1>SMART TRADE BTST PRO V2</h1>
+
+<p class="muted">
+NSE F&O • LIVE UPSTOX DATA
+• MANUAL TRADE ONLY
+</p>
+
+<span id="clock"></span>
+
+</header>
+
+<section>
+
+<h2>Server Connection</h2>
+
+<label>
+Render Backend URL
+
+<input
+id="url"
+type="url"
+value="https://smart-money-pro-scanner.onrender.com"
+readonly>
+
+</label>
+
+<label>
+Scanner API Key
+
+<input
+id="key"
+type="password"
+autocomplete="off"
+placeholder="SCANNER_API_KEY">
+
+</label>
+
+<button id="connect">
+Connect / Refresh
+</button>
+
+<button id="scan">
+Manual Scan
+</button>
+
+<button id="disconnect">
+Disconnect
+</button>
+
+<p id="message" role="status">
+Backend URL is configured.
+Enter your Scanner API Key.
+</p>
+
+<small>
+Auto Refresh: 30 seconds.
+API key stays in page memory.
+</small>
+
+</section>
+
+<h2>Server Health & Scanner Status</h2>
+
+<div id="health" class="grid"></div>
+
+<section>
+
+<h2>
+BTST Live Signals
+<span id="count"></span>
+</h2>
+
+<p class="muted">
+Scan Time: 3:20 - 3:28 PM IST
+<br>
+Maximum 1 Signal Per Day
+<br>
+News Confirmation Required
+</p>
+
+<div id="signals">
+Not connected
+</div>
+
+</section>
+
+<section>
+
+<h2>Next Day Profit Booking</h2>
+
+<p class="muted">
+Exit Review Only.
+Estimated P&L excludes charges.
+No automatic order.
+</p>
+
+<div id="profit">
+Not connected
+</div>
+
+</section>
+
+<section>
+
+<h2>Live Alerts</h2>
+
+<div id="alerts">
+Not connected
+</div>
+
+</section>
+
+<section>
+
+<h2>Scanner Errors</h2>
+
+<div id="errors">
+Not connected
+</div>
+
+</section>
+
+<footer>
+Overnight gaps can exceed stop loss.
+Signals are not guaranteed profits.
+</footer>
+
+</main>
+
+
+<script>
+
+'use strict';
+
+const $ = id =>
+  document.getElementById(id);
+
+const BACKEND_URL =
+  'https://smart-money-pro-scanner.onrender.com';
+
+let base = '';
+let key = '';
+let busy = false;
+let session = 0;
+
+// ---------- FORMAT ----------
+
+const fmt = v =>
+  v === null || v === undefined
+    ? '—'
+    : typeof v === 'boolean'
+      ? (v ? 'YES' : 'NO')
+      : String(v);
+
+const money = v =>
+  v == null
+    ? '—'
+    : '₹' + Number(v).toLocaleString(
+      'en-IN',
+      {maximumFractionDigits: 2}
+    );
+
+const time = v =>
+  v && Number.isFinite(Date.parse(v))
+    ? new Date(v).toLocaleString(
+      'en-IN',
+      {timeZone:'Asia/Kolkata'}
+    )
+    : '—';
+
+// ---------- SAFE DISPLAY ----------
+
+function el(tag,value,cls) {
+
+  const n = document.createElement(tag);
+
+  n.textContent = fmt(value);
+
+  if (cls) n.className = cls;
+
+  return n;
+
+}
+
+function grid(parent,fields) {
+
+  const g = el('div','','grid');
+
+  for (const [k,v] of fields) {
+
+    const t = el('div','','tile');
+
+    t.append(
+      el('small',k),
+      el('div',v,'value')
+    );
+
+    g.append(t);
+
+  }
+
+  parent.append(g);
+
+}
+
+// ---------- SERVER HEALTH ----------
+
+function health(h) {
+
+  $('health').replaceChildren();
+
+  grid($('health'),[
+
+    ['Server',h.status],
+
+    ['Version',h.version],
+
+    ['Upstox Token',h.tokenConfigured],
+
+    ['API Key',h.apiKeyConfigured],
+
+    ['News Configured',h.newsConfigured],
+
+    ['News Available',h.newsAvailable],
+
+    ['Instruments Ready',h.instrumentReady],
+
+    ['NSE F&O Stocks',h.stocks],
+
+    ['Option Contracts',h.options],
+
+    ['Indexes',h.indexes],
+
+    ['RAM',h.ramMB+' MB'],
+
+    ['Scanner',
+      h.running ? 'SCANNING'
+      : h.loading ? 'LOADING'
+      : 'IDLE'],
+
+    ['Total Signals',h.totalSignals],
+
+    ['Last Scan',time(h.lastScan)],
+
+    ['Master Date',h.masterDate],
+
+    ['Auto Order',h.autoOrder],
+
+    ['Last Error',h.lastError]
+
+  ]);
+
+}
+
+// ---------- SIGNAL DISPLAY ----------
+
+function render(id,rows,profit=false) {
+
+  const p = $(id);
+
+  p.replaceChildren();
+
+  if (!Array.isArray(rows) || !rows.length) {
+
+    p.append(
+      el('p','No records available.','muted')
+    );
+
+    return;
+
+  }
+
+  for (const s of rows) {
+
+    const a = el('article','');
+
+    a.append(
+
+      el('h2',
+        `${fmt(s.symbol)} • ${
+          fmt(profit?s.reason:s.signal)
+        }`,
+        profit
+          ? (s.estimatedPnL>=0?'green':'red')
+          : s.optionType==='CE'
+            ? 'green':'red'
+      ),
+
+      el('p',s.optionSymbol)
+
+    );
+
+    grid(a,profit ? [
+
+      ['Strike',s.strike],
+
+      ['Entry',money(s.entry)],
+
+      ['Exit Bid',money(s.exitPrice)],
+
+      ['Estimated P&L',money(s.estimatedPnL)],
+
+      ['Profit %',s.profitPercent],
+
+      ['Quantity',s.quantity],
+
+      ['Profit Points',s.profitPoints],
+
+      ['Action',s.action],
+
+      ['Trade Date',s.tradeDate],
+
+      ['Exit Date',s.exitDate],
+
+      ['Alert',time(s.alertTime)],
+
+      ['Order Executed',s.orderExecuted]
+
+    ] : [
+
+      ['Strike',s.strike],
+
+      ['Expiry',s.expiry],
+
+      ['Entry',money(s.entry)],
+
+      ['Stop Loss',money(s.stopLoss)],
+
+      ['Target 1',money(s.target1)],
+
+      ['Target 2',money(s.target2)],
+
+      ['Premium',money(s.premium)],
+
+      ['Bid / Ask',
+        `${money(s.bid)} / ${money(s.ask)}`],
+
+      ['Delta',s.delta],
+
+      ['Spread %',s.spread],
+
+      ['Quantity',s.quantity],
+
+      ['Capital Required',money(s.premiumCost)],
+
+      ['Target 1 Profit',money(s.target1Profit)],
+
+      ['Target 2 Profit',money(s.target2Profit)],
+
+      ['Planned Risk',money(s.riskPerLot)],
+
+      ['Premium at Risk',money(s.maxPremiumLoss)],
+
+      ['Futures OI',s.oi],
+
+      ['Previous OI',s.previousOI],
+
+      ['Change OI',s.changeOI],
+
+      ['EMA Cross',s.emaCross],
+
+      ['Price Change %',s.priceChangePercent],
+
+      ['OI Change %',s.oiChangePercent],
+
+      ['Option OI',s.optionOI],
+
+      ['Option Volume',s.optionVolume],
+
+      ['Volume Ratio',s.volumeRatio],
+
+      ['EMA 9 / 15',
+        `${fmt(s.ema9)} / ${fmt(s.ema15)}`],
+
+      ['Conditions',fmt(s.conditionCount)+'/5'],
+
+      ['News',s.newsSentiment],
+
+      ['Gap Expectation',s.gapExpectation],
+
+      ['Trade Date',s.tradeDate],
+
+      ['Candle',time(s.candleTime)],
+
+      ['Quote Fetched',time(s.quoteFetchedAt)],
+
+      ['Live Premium',money(s.livePremium)],
+
+      ['Live Bid',money(s.liveBid)],
+
+      ['Estimated P&L',money(s.liveProfit)],
+
+      ['Exit Status',s.profitBookingStatus]
+
+    ]);
+
+    if (!profit && Array.isArray(s.headlines)) {
+
+      const d = el('details','');
+
+      d.append(el('summary','News Headlines'));
+
+      for (const n of s.headlines) {
+
+        d.append(
+          el('p',
+            `${fmt(n.sentiment)} • ${
+              fmt(n.headline)
+            } • ${time(n.publishedAt)}`
+          )
+        );
+
+      }
+
+      a.append(d);
+
+    }
+
+    p.append(a);
+
+  }
+
+}
+
+// ---------- API CONNECTION ----------
+
+async function get(path,auth=true) {
+
+  let r;
+
+  try {
+
+    r = await fetch(base+path,{
+
+      headers: auth
+        ? {'x-api-key':key}
+        : {},
+
+      cache:'no-store',
+
+      signal:AbortSignal.timeout(
+        path.endsWith('/scan')
+          ? 600000 : 90000
+      )
+
+    });
+
+  } catch(e) {
+
+    throw Error(path+': '+e.message);
+
+  }
+
+  if (!r.ok) {
+
+    throw Error(path+' HTTP '+r.status);
+
+  }
+
+  return r.json();
+
+}
+
+// ---------- AUTO REFRESH ----------
+
+async function refresh() {
+
+  if (!base || busy) return;
+
+  busy = true;
+
+  const sid = session;
+
+  try {
+
+    const h = await get('/health',false);
+
+    if (sid !== session) return;
+
+    health(h);
+
+    const results = await Promise.allSettled([
+
+      '/api/market/status',
+
+      '/api/market/signals',
+
+      '/api/market/profit-booking',
+
+      '/api/market/alerts'
+
+    ].map(p=>get(p)));
+
+    if (sid !== session) return;
+
+    const [st,si,pr,al] = results;
+
+    if (st.status === 'fulfilled') {
+
+      health({...h,...st.value});
+
+      $('errors').replaceChildren(
+
+        ...(st.value.errors || []).map(e=>
+
+          el('p',
+            time(e.time)+' • '+e.message
+          )
+
+        )
+
+      );
+
+      if (!$('errors').children.length) {
+
+        $('errors').textContent =
+          'No reported errors';
+
+      }
+
+    } else {
+
+      $('errors').textContent =
+        'Status unavailable';
+
+    }
+
+    for (const [r,id,field] of [
+
+      [si,'signals','signals'],
+
+      [pr,'profit','profitBooking'],
+
+      [al,'alerts','alerts']
+
+    ]) {
+
+      if (r.status === 'fulfilled') {
+
+        render(
+          id,
+          r.value[field],
+          id === 'profit'
+        );
+
+      } else {
+
+        $(id).textContent =
+          'Unavailable: '+r.reason.message;
+
+      }
+
+    }
+
+    $('count').textContent =
+      si.status === 'fulfilled'
+        ? '('+si.value.total+')'
+        : '';
+
+    $('message').textContent =
+      results.every(
+        r=>r.status==='fulfilled'
+      )
+
+      ? 'Connected • Updated '+
+        time(new Date().toISOString())
+
+      : 'Health reachable; '+
+
+        results.filter(
+          r=>r.status==='rejected'
+        ).map(
+          r=>r.reason.message
+        ).join(' | ')+
+
+        ' — check API key and CORS.';
+
+  } catch(e) {
+
+    if (sid === session) {
+
+      $('message').textContent =
+        'Connection error: '+e.message+
+        ' — check URL, CORS or server sleep.';
+
+      for (const id of [
+
+        'health',
+
+        'signals',
+
+        'profit',
+
+        'alerts',
+
+        'errors'
+
+      ]) {
+
+        $(id).textContent =
+          'Data unavailable';
+
+      }
+
+      $('count').textContent = '';
+
+    }
+
+  } finally {
+
+    busy = false;
+
+  }
+
+}
+
+// ---------- CONNECT ----------
+
+$('connect').onclick = () => {
+
+  if (busy) return;
+
+  try {
+
+    key = $('key').value.trim();
+
+    if (!key) {
+
+      throw Error('Enter SCANNER_API_KEY');
+
+    }
+
+    base = BACKEND_URL;
+
+    session++;
+
+    refresh();
+
+  } catch(e) {
+
+    $('message').textContent = e.message;
+
+  }
+
+};
+
+// ---------- DISCONNECT ----------
+
+$('disconnect').onclick = () => {
+
+  session++;
+
+  base = '';
+
+  key = '';
+
+  $('key').value = '';
+
+  for (const id of [
+
+    'health',
+
+    'signals',
+
+    'profit',
+
+    'alerts',
+
+    'errors'
+
+  ]) {
+
+    $(id).textContent = 'Disconnected';
+
+  }
+
+  $('count').textContent = '';
+
+  $('message').textContent = 'Disconnected';
+
+};
+
+// ---------- MANUAL SCAN ----------
+
+$('scan').onclick = async () => {
+
+  if (!base || !key || busy) return;
+
+  busy = true;
+
+  const sid = session;
+
+  $('scan').disabled = true;
+
+  try {
+
+    $('message').textContent =
+      'Requesting scan...';
+
+    const r = await get('/api/market/scan');
+
+    if (sid === session) {
+
+      $('message').textContent =
+        'Scan result: '+fmt(r.status)+
+        (r.message?' • '+r.message:'');
+
+    }
+
+  } catch(e) {
+
+    if (sid === session) {
+
+      $('message').textContent = e.message;
+
+    }
+
+  } finally {
+
+    busy = false;
+
+    $('scan').disabled = false;
+
+    if (sid === session) {
+
+      setTimeout(refresh,4000);
+
+    }
+
+  }
+
+};
+
+// ---------- AUTO REFRESH ----------
+
+setInterval(refresh,30000);
+
+// ---------- LIVE IST CLOCK ----------
+
+function clock() {
+
+  $('clock').textContent =
+    new Date().toLocaleString('en-IN',{
+
+      timeZone:'Asia/Kolkata'
+
+    })+' IST';
+
+}
+
+clock();
+
+setInterval(clock,1000);
+
+// ---------- PART 2 END ----------
+
+</script>
+
+</body>
+  </html>
+  
