@@ -6,8 +6,7 @@ const zlib = require('zlib');
 const { Readable } = require('stream');
 
 const CONFIG = {
-
-  VERSION: 'SMART_TRADE_BTST_PRO_V2',
+  VERSION: 'SMART_TRADE_BTST_PRO_V2_WS',
 
   PORT: process.env.PORT || 10000,
 
@@ -20,7 +19,6 @@ const CONFIG = {
   VOLUME_MULTIPLIER: 1.5,
 
   MIN_CONDITIONS: 5,
-
   CONCURRENCY: 1,
 
   SCAN_HOUR: 15,
@@ -30,21 +28,21 @@ const CONFIG = {
   MAX_RISK: 1200,
 
   STOP_LOSS_PERCENT: 20,
-
   TARGET1_PERCENT: 30,
   TARGET2_PERCENT: 50,
 
   MIN_DELTA: 0.30,
   MAX_DELTA: 0.40,
-
   MAX_SPREAD: 2,
 
   NEWS_REQUIRED: true,
+  NEWS_CACHE_HOURS: 24,
+
+  WS_RECONNECT_MS: 5000,
+  WS_MAX_RECONNECT_MS: 120000,
 
   AUTO_ORDER: false,
-
   RAM_WARNING_MB: 350
-
 };
 
 const TOKEN =
@@ -56,13 +54,15 @@ const SCANNER_API_KEY =
 const NEWS_FEED_URL =
   process.env.NEWS_FEED_URL || '';
 
+const NEWS_WS_URL =
+  process.env.NEWS_WS_URL || '';
+
 const NEWS_API_KEY =
   process.env.NEWS_API_KEY || '';
 
 const DASHBOARD_ORIGIN =
-  (
-    process.env.DASHBOARD_ORIGIN || ''
-  ).replace(/\/+$/, '');
+  (process.env.DASHBOARD_ORIGIN || '')
+    .replace(/\/+$/, '');
 
 const BASE = 'https://api.upstox.com';
 
@@ -70,7 +70,6 @@ const MASTER_URL =
   'https://assets.upstox.com/market-quote/instruments/exchange/NSE.json.gz';
 
 const state = {
-
   stocks: [],
   options: [],
   indexes: [],
@@ -81,16 +80,13 @@ const state = {
   errors: [],
 
   instrumentReady: false,
-
   loading: false,
   running: false,
 
   lastScan: null,
   lastError: null,
-
   masterDate: null,
   optionCount: 0
-
 };
 
 let lastMasterDate = null;
@@ -101,7 +97,6 @@ const sleep = ms =>
   );
 
 function istDate(date = new Date()) {
-
   return new Intl.DateTimeFormat(
     'en-CA',
     {
@@ -111,11 +106,9 @@ function istDate(date = new Date()) {
       day: '2-digit'
     }
   ).format(date);
-
 }
 
 function expiryOf(value) {
-
   if (!value) return '';
 
   if (typeof value === 'number') {
@@ -123,39 +116,27 @@ function expiryOf(value) {
   }
 
   return String(value).slice(0, 10);
-
 }
 
 function ramUsage() {
-
   return Math.round(
-    process.memoryUsage().rss /
-    1048576
+    process.memoryUsage().rss / 1048576
   );
-
 }
 
 function logMemory() {
-
   const ram = ramUsage();
 
   console.log('[RAM USAGE MB]', ram);
 
   if (ram > CONFIG.RAM_WARNING_MB) {
-
-    console.warn(
-      '[RAM WARNING]',
-      ram
-    );
-
+    console.warn('[RAM WARNING]', ram);
   }
 
   return ram;
-
 }
 
 function addError(message) {
-
   state.lastError = String(message);
 
   state.errors.push({
@@ -166,7 +147,6 @@ function addError(message) {
   if (state.errors.length > 50) {
     state.errors.shift();
   }
-
 }
 
 let nextApiTime = 0;
@@ -174,35 +154,19 @@ let nextApiTime = 0;
 async function api(path) {
 
   if (!TOKEN) {
-
-    throw new Error(
-      'UPSTOX TOKEN MISSING'
-    );
-
+    throw new Error('UPSTOX TOKEN MISSING');
   }
 
-  const now = Date.now();
+  const delays = [30000, 60000, 120000];
 
-  const slot = Math.max(
-    now,
-    nextApiTime
-  );
+  for (let attempt = 0; attempt <= 3; attempt++) {
 
-  nextApiTime = slot + 1000;
+    const now = Date.now();
+    const slot = Math.max(now, nextApiTime);
 
-  await sleep(
-    Math.max(0, slot - now)
-  );
+    nextApiTime = slot + 1000;
 
-  const delays = [
-    30000,
-    60000,
-    120000
-  ];
-
-  for (let attempt = 0;
-       attempt <= 3;
-       attempt++) {
+    await sleep(Math.max(0, slot - now));
 
     const response = await fetch(
       BASE + path,
@@ -211,8 +175,7 @@ async function api(path) {
           Authorization: `Bearer ${TOKEN}`,
           Accept: 'application/json'
         },
-        signal:
-          AbortSignal.timeout(30000)
+        signal: AbortSignal.timeout(30000)
       }
     );
 
@@ -221,11 +184,7 @@ async function api(path) {
       await response.body?.cancel();
 
       if (attempt === 3) {
-
-        throw new Error(
-          'UPSTOX RATE LIMIT'
-        );
-
+        throw new Error('UPSTOX RATE LIMIT');
       }
 
       console.log(
@@ -233,10 +192,14 @@ async function api(path) {
         delays[attempt]
       );
 
+      nextApiTime = Math.max(
+        nextApiTime,
+        Date.now() + delays[attempt]
+      );
+
       await sleep(delays[attempt]);
 
       continue;
-
     }
 
     if (!response.ok) {
@@ -244,21 +207,16 @@ async function api(path) {
       await response.body?.cancel();
 
       throw new Error(
-        'UPSTOX HTTP ' +
-        response.status
+        'UPSTOX HTTP ' + response.status
       );
-
     }
 
     return await response.json();
-
   }
-
 }
 
-// ---------- PART 2 START ----------
+// PART 2 START
 // LOW MEMORY INSTRUMENT LOADER
-// NSE F&O STOCKS ONLY
 
 async function* streamInstruments() {
 
@@ -270,12 +228,10 @@ async function* streamInstruments() {
   );
 
   if (!response.ok || !response.body) {
-
     throw new Error(
       'MASTER DOWNLOAD FAILED: ' +
       response.status
     );
-
   }
 
   const source =
@@ -305,44 +261,32 @@ async function* streamInstruments() {
         if (depth === 0) {
 
           if (char === '{') {
-
             item = '{';
             depth = 1;
-
           }
 
           continue;
-
         }
 
         item += char;
 
         if (item.length > 1048576) {
-
           throw new Error(
             'MASTER RECORD TOO LARGE'
           );
-
         }
 
         if (inString) {
 
           if (escaped) {
-
             escaped = false;
-
           } else if (char === '\\') {
-
             escaped = true;
-
           } else if (char === '"') {
-
             inString = false;
-
           }
 
           continue;
-
         }
 
         if (char === '"') {
@@ -364,34 +308,25 @@ async function* streamInstruments() {
             item = '';
 
             yield record;
-
           }
-
         }
-
       }
-
     }
 
     if (depth !== 0) {
-
       throw new Error(
         'INCOMPLETE MASTER DATA'
       );
-
     }
 
   } finally {
 
     source.destroy();
     gunzip.destroy();
-
   }
-
 }
 
-
-// ---------- INSTRUMENT LOADER ----------
+// NSE F&O STOCKS ONLY
 
 async function loadInstruments() {
 
@@ -412,9 +347,7 @@ async function loadInstruments() {
 
   try {
 
-    for await (
-      const x of streamInstruments()
-    ) {
+    for await (const x of streamInstruments()) {
 
       processed++;
 
@@ -423,7 +356,6 @@ async function loadInstruments() {
         await sleep(1);
 
         logMemory();
-
       }
 
       if (x.segment !== 'NSE_FO') {
@@ -450,8 +382,7 @@ async function loadInstruments() {
 
       const type = x.instrument_type;
 
-      const symbol =
-        x.underlying_symbol;
+      const symbol = x.underlying_symbol;
 
       if (!symbol) continue;
 
@@ -459,15 +390,15 @@ async function loadInstruments() {
 
       if (type === 'FUT') {
 
-        const old =
-          futuresMap.get(x.underlying_key);
+        const old = futuresMap.get(
+          x.underlying_key
+        );
 
         if (!old || expiry < old.expiry) {
 
           futuresMap.set(
             x.underlying_key,
             {
-
               symbol,
 
               name: x.name || symbol,
@@ -487,26 +418,18 @@ async function loadInstruments() {
 
               lotSize:
                 Number(x.lot_size || 0)
-
             }
           );
-
         }
-
       }
 
-      // STOCK CE AND PE CONTRACTS
+      // CE PE OPTION CONTRACTS
 
-      if (
-        type === 'CE' ||
-        type === 'PE'
-      ) {
+      if (type === 'CE' || type === 'PE') {
 
-        const strike =
-          Number(x.strike_price);
+        const strike = Number(x.strike_price);
 
-        const lot =
-          Number(x.lot_size);
+        const lot = Number(x.lot_size);
 
         if (
           !Number.isFinite(strike) ||
@@ -514,15 +437,12 @@ async function loadInstruments() {
           !Number.isInteger(lot) ||
           lot <= 0
         ) {
-
           continue;
-
         }
 
         optionsMap.set(
           x.instrument_key,
           {
-
             instrument_key:
               x.instrument_key,
 
@@ -544,12 +464,9 @@ async function loadInstruments() {
             lot_size: lot,
 
             expiry
-
           }
         );
-
       }
-
     }
 
     const stocks =
@@ -560,39 +477,28 @@ async function loadInstruments() {
     for (const option of optionsMap.values()) {
 
       if (
-        futuresMap.has(
-          option.underlying_key
-        )
+        futuresMap.has(option.underlying_key)
       ) {
-
         options.push(option);
-
       }
-
     }
 
     if (
       stocks.length === 0 ||
       options.length === 0
     ) {
-
       throw new Error(
         'NSE F&O INSTRUMENTS EMPTY'
       );
-
     }
 
     state.stocks = stocks;
-
     state.options = options;
-
     state.indexes = [];
 
-    state.optionCount =
-      options.length;
+    state.optionCount = options.length;
 
     state.instrumentReady = true;
-
     state.masterDate = today;
 
     lastMasterDate = today;
@@ -611,10 +517,7 @@ async function loadInstruments() {
       state.options.length
     );
 
-    console.log(
-      '[INDEXES]',
-      state.indexes.length
-    );
+    console.log('[INDEXES]', 0);
 
     logMemory();
 
@@ -637,13 +540,8 @@ async function loadInstruments() {
     optionsMap.clear();
 
     state.loading = false;
-
   }
-
 }
-
-
-// ---------- DAILY MASTER REFRESH ----------
 
 async function ensureInstruments() {
 
@@ -651,29 +549,22 @@ async function ensureInstruments() {
     state.instrumentReady &&
     state.masterDate === istDate()
   ) {
-
     return true;
-
   }
 
   return await loadInstruments();
-
 }
 
-
 // ---------- PART 3 START ----------
-// LIVE CANDLES + OI + VOLUME + EMA
+// LIVE CANDLES + EMA + OI + VOLUME
 
 function btstAverage(values) {
-
   if (!values.length) return 0;
 
   return values.reduce(
     (a, b) => a + b, 0
   ) / values.length;
-
 }
-
 
 function btstEMA(values, period) {
 
@@ -681,9 +572,8 @@ function btstEMA(values, period) {
     return [];
   }
 
-  const result = new Array(
-    period - 1
-  ).fill(null);
+  const result =
+    new Array(period - 1).fill(null);
 
   const multiplier = 2 / (period + 1);
 
@@ -693,31 +583,23 @@ function btstEMA(values, period) {
 
   result.push(ema);
 
-  for (
-    let i = period;
-    i < values.length;
-    i++
-  ) {
+  for (let i = period; i < values.length; i++) {
 
     ema =
       values[i] * multiplier +
       ema * (1 - multiplier);
 
     result.push(ema);
-
   }
 
   return result;
-
 }
 
-
-// ---------- CANDLE NORMALIZATION ----------
+// COMPLETED 5 MINUTE CANDLES
 
 function normalizeBTSTCandles(rows) {
 
   const now = Date.now();
-
   const map = new Map();
 
   for (const row of rows || []) {
@@ -726,55 +608,39 @@ function normalizeBTSTCandles(rows) {
 
     const time = Date.parse(row[0]);
 
-    if (!Number.isFinite(time)) {
-      continue;
-    }
+    if (!Number.isFinite(time)) continue;
 
-    // COMPLETED 5 MINUTE CANDLES ONLY
-
-    if (time + 300000 > now) {
-      continue;
-    }
+    if (time + 300000 > now) continue;
 
     const candle = {
-
       time: row[0],
-
       timestamp: time,
-
       open: Number(row[1]),
-
       high: Number(row[2]),
-
       low: Number(row[3]),
-
       close: Number(row[4]),
-
       volume: Number(row[5] || 0),
-
       oi: Number(row[6] || 0)
-
     };
 
     if (
       !Number.isFinite(candle.close) ||
-      candle.close <= 0
-    ) {
-      continue;
-    }
+      candle.close <= 0 ||
+      !Number.isFinite(candle.volume) ||
+      !Number.isFinite(candle.oi) ||
+      candle.volume < 0 ||
+      candle.oi < 0
+    ) continue;
 
     map.set(time, candle);
-
   }
 
   return Array.from(map.values()).sort(
     (a, b) => a.timestamp - b.timestamp
   );
-
 }
 
-
-// ---------- LIVE UPSTOX CANDLES ----------
+// LIVE UPSTOX CANDLES
 
 async function getBTSTLiveCandles(key) {
 
@@ -788,11 +654,9 @@ async function getBTSTLiveCandles(key) {
   return normalizeBTSTCandles(
     data?.data?.candles || []
   );
-
 }
 
-
-// ---------- TECHNICAL CONFIRMATION ----------
+// TECHNICAL CONFIRMATION
 
 function analyseBTST(
   item,
@@ -803,71 +667,56 @@ function analyseBTST(
   if (
     stockCandles.length < 25 ||
     futureCandles.length < 2
-  ) {
+  ) return null;
 
-    return null;
-
-  }
-
-  const current =
-    stockCandles.at(-1);
-
-  const previous =
-    stockCandles.at(-2);
-
-  // REJECT OLD CANDLES
+  const current = stockCandles.at(-1);
+  const previous = stockCandles.at(-2);
 
   const age =
     Date.now() -
     current.timestamp -
     300000;
 
-  if (age < 0 || age > 600000) {
-
-    return null;
-
-  }
+  if (
+    age < 0 ||
+    age >= 300000 ||
+    istDate(new Date(current.timestamp)) !== istDate()
+  ) return null;
 
   if (
     current.timestamp -
     previous.timestamp !== 300000
-  ) {
+  ) return null;
 
-    return null;
+  const future = futureCandles.find(
+    c => c.timestamp === current.timestamp
+  );
 
-  }
-
-  const future =
-    futureCandles.find(
-      c => c.timestamp === current.timestamp
-    );
-
-  const previousFuture =
-    futureCandles.find(
-      c => c.timestamp === previous.timestamp
-    );
+  const previousFuture = futureCandles.find(
+    c => c.timestamp === previous.timestamp
+  );
 
   if (!future || !previousFuture) {
-
     return null;
-
   }
 
   const closes =
     stockCandles.map(c => c.close);
 
-  const ema9 =
-    btstEMA(closes, 9);
+  const ema9 = btstEMA(
+    closes,
+    CONFIG.EMA_FAST
+  );
 
-  const ema15 =
-    btstEMA(closes, 15);
+  const ema15 = btstEMA(
+    closes,
+    CONFIG.EMA_SLOW
+  );
 
   const fast = ema9.at(-1);
-
   const slow = ema15.at(-1);
 
   const previousFast = ema9.at(-2);
-
   const previousSlow = ema15.at(-2);
 
   // EXACT EMA CROSS
@@ -880,10 +729,9 @@ function analyseBTST(
     previousFast >= previousSlow &&
     fast < slow;
 
-  // FUTURES OI CONFIRMATION
+  // FUTURES OI
 
   const oi = future.oi;
-
   const previousOI = previousFuture.oi;
 
   const changeOI = oi - previousOI;
@@ -898,17 +746,15 @@ function analyseBTST(
 
   const oiChangePercent =
     previousOI > 0
-      ? (changeOI / previousOI) * 100
+      ? changeOI / previousOI * 100
       : 0;
 
-  // STOCK VOLUME CONFIRMATION
+  // VOLUME CONFIRMATION
 
   const averageVolume = btstAverage(
-
     stockCandles
       .slice(-21, -1)
       .map(c => c.volume)
-
   );
 
   const volumeRatio =
@@ -917,9 +763,9 @@ function analyseBTST(
       : 0;
 
   const volumeIncrease =
-    volumeRatio >= 1.5;
+    volumeRatio >= CONFIG.VOLUME_MULTIPLIER;
 
-  // STOCK PRICE CONFIRMATION
+  // PRICE CONFIRMATION
 
   const priceIncrease =
     current.close > previous.close;
@@ -928,40 +774,27 @@ function analyseBTST(
     current.close < previous.close;
 
   const priceChangePercent =
-
     (
       (current.close - previous.close) /
       previous.close
     ) * 100;
 
-  // ALL FIVE CONDITIONS
+  // ALL 5 CONDITIONS REQUIRED
 
   const buyConditions = [
-
     crossUp,
-
     oiIncrease,
-
     positiveChangeOI,
-
     volumeIncrease,
-
     priceIncrease
-
   ];
 
   const sellConditions = [
-
     crossDown,
-
     oiIncrease,
-
     positiveChangeOI,
-
     volumeIncrease,
-
     priceDecrease
-
   ];
 
   const buyCount =
@@ -979,49 +812,36 @@ function analyseBTST(
   } else if (sellCount === 5) {
 
     signal = 'BTST PE BUY';
-
   }
 
-  console.log(
-    '[BTST TECHNICAL CHECK]',
-    {
-
-      symbol: item.symbol,
-
-      signal,
-
-      buyCount,
-
-      sellCount,
-
-      oi,
-
-      changeOI,
-
-      volumeRatio:
-        Number(volumeRatio.toFixed(2))
-
-    }
-  );
+  console.log('[BTST TECHNICAL CHECK]', {
+    symbol: item.symbol,
+    signal,
+    emaCross: crossUp
+      ? 'UP'
+      : crossDown
+        ? 'DOWN'
+        : 'NONE',
+    buyCount,
+    sellCount,
+    oi,
+    previousOI,
+    changeOI,
+    volumeRatio:
+      Number(volumeRatio.toFixed(2)),
+    candleTime: current.time
+  });
 
   if (signal === 'WAIT') {
-
     return null;
-
   }
 
   return {
-
     symbol: item.symbol,
 
-    instrumentKey:
-      item.instrumentKey,
-
-    underlyingKey:
-      item.underlyingKey,
-
-    futureKey:
-      item.futureKey,
+    instrumentKey: item.instrumentKey,
+    underlyingKey: item.underlyingKey,
+    futureKey: item.futureKey,
 
     signal,
 
@@ -1038,16 +858,12 @@ function analyseBTST(
     price: current.close,
 
     ema9: Number(fast.toFixed(2)),
-
     ema15: Number(slow.toFixed(2)),
 
-    emaCross:
-      crossUp ? 'UP' : 'DOWN',
+    emaCross: crossUp ? 'UP' : 'DOWN',
 
     oi,
-
     previousOI,
-
     changeOI,
 
     oiChangePercent:
@@ -1065,17 +881,11 @@ function analyseBTST(
       Number(priceChangePercent.toFixed(2)),
 
     conditions: {
-
       emaCross: true,
-
       oiIncrease,
-
       positiveChangeOI,
-
       volumeIncrease,
-
       priceDirection: true
-
     },
 
     conditionCount: 5,
@@ -1083,15 +893,11 @@ function analyseBTST(
     candleTime: current.time,
 
     newsConfirmed: false,
-
     technicalConfirmed: true
-
   };
-
 }
 
-
-// ---------- SINGLE STOCK SCAN ----------
+// SINGLE STOCK SCAN
 
 async function scanBTSTStock(item) {
 
@@ -1100,11 +906,7 @@ async function scanBTSTStock(item) {
     if (
       !item.instrumentKey ||
       !item.futureKey
-    ) {
-
-      return null;
-
-    }
+    ) return null;
 
     const stockCandles =
       await getBTSTLiveCandles(
@@ -1131,193 +933,481 @@ async function scanBTSTStock(item) {
     );
 
     return null;
-
   }
-
 }
 
-
 // ---------- PART 4 START ----------
-// LIVE NEWS + BTST CONFIRMATION
-
-const BTST_NEWS_URL =
-  process.env.NEWS_FEED_URL || '';
-
-const BTST_NEWS_KEY =
-  process.env.NEWS_API_KEY || '';
+// LIVE NEWS WEBSOCKET PRO
 
 const BTST_NEWS_MAX_AGE =
-  24 * 60 * 60 * 1000;
+  CONFIG.NEWS_CACHE_HOURS * 3600000;
 
 const btstNewsCache = {
-
   items: [],
-
   updatedAt: 0,
-
   available: false
-
 };
 
+const newsMap = new Map();
+
+let newsSocket = null;
+let newsWSConnected = false;
+let newsReconnectTimer = null;
+
+let newsReconnectDelay =
+  CONFIG.WS_RECONNECT_MS;
+
 let btstNewsRequest = null;
+let lastNewsHttpSuccess = 0;
+let lastNewsHttpAttempt = 0;
 
+// ---------- NEWS CACHE CLEANUP ----------
 
-// ---------- LIVE NEWS API ----------
+function cleanBTSTNewsCache() {
 
-async function fetchBTSTNews() {
+  const now = Date.now();
 
-  if (!BTST_NEWS_URL) {
+  for (const [key, item] of newsMap) {
 
-    console.log(
-      '[NEWS API NOT CONFIGURED]'
+    const time = Date.parse(item.publishedAt);
+
+    if (
+      !Number.isFinite(time) ||
+      time > now ||
+      now - time > BTST_NEWS_MAX_AGE
+    ) {
+
+      newsMap.delete(key);
+    }
+  }
+
+  const items = Array.from(
+    newsMap.values()
+  ).sort(
+    (a, b) =>
+      Date.parse(b.publishedAt) -
+      Date.parse(a.publishedAt)
+  );
+
+  // LOW MEMORY PROTECTION
+
+  for (const item of items.slice(3000)) {
+    newsMap.delete(item.cacheKey);
+  }
+
+  btstNewsCache.items = items
+    .slice(0, 3000)
+    .map(({ cacheKey, ...item }) => item);
+
+  btstNewsCache.available =
+    btstNewsCache.items.length > 0 &&
+    (
+      newsWSConnected ||
+      Date.now() - lastNewsHttpSuccess < 300000
     );
 
-    return [];
+  return btstNewsCache.items;
+}
 
+// ---------- DUPLICATE NEWS PROTECTION ----------
+
+function addBTSTNews(raw) {
+
+  if (!raw || typeof raw !== 'object') {
+    return false;
+  }
+
+  const symbol = String(
+    raw.symbol || ''
+  ).trim().toUpperCase();
+
+  const headline = String(
+    raw.headline || raw.title || ''
+  ).trim().slice(0, 1000);
+
+  const publishedAt =
+    raw.publishedAt || raw.published_at;
+
+  const time = Date.parse(publishedAt);
+  const now = Date.now();
+
+  if (
+    !symbol ||
+    !headline ||
+    !Number.isFinite(time) ||
+    time > now ||
+    now - time > BTST_NEWS_MAX_AGE
+  ) return false;
+
+  let sentiment = String(
+    raw.sentiment || 'neutral'
+  ).trim().toLowerCase();
+
+  if (sentiment === 'bullish') {
+    sentiment = 'positive';
+  }
+
+  if (sentiment === 'bearish') {
+    sentiment = 'negative';
   }
 
   if (
-    btstNewsCache.available &&
-    Date.now() -
-    btstNewsCache.updatedAt < 300000
+    !['positive', 'negative', 'neutral']
+      .includes(sentiment)
+  ) {
+    sentiment = 'neutral';
+  }
+
+  const cacheKey =
+    symbol + '|' +
+    headline.toLowerCase()
+      .replace(/\s+/g, ' ');
+
+  if (newsMap.has(cacheKey)) {
+    return false;
+  }
+
+  newsMap.set(cacheKey, {
+    cacheKey,
+    symbol,
+    headline,
+    sentiment,
+    publishedAt:
+      new Date(time).toISOString(),
+    url: String(raw.url || '').slice(0, 2000)
+  });
+
+  btstNewsCache.updatedAt = now;
+
+  cleanBTSTNewsCache();
+
+  console.log('[LIVE NEWS ADDED]', {
+    symbol,
+    sentiment,
+    headline
+  });
+
+  return true;
+}
+
+// ---------- NEWS MESSAGE HANDLER ----------
+
+function processBTSTNewsMessage(data) {
+
+  let items = [];
+
+  if (Array.isArray(data)) {
+
+    items = data;
+
+  } else if (Array.isArray(data?.items)) {
+
+    items = data.items;
+
+  } else if (Array.isArray(data?.data)) {
+
+    items = data.data;
+
+  } else if (
+    data?.data &&
+    typeof data.data === 'object'
   ) {
 
-    return btstNewsCache.items;
+    items = [data.data];
 
+  } else if (data?.symbol) {
+
+    items = [data];
+  }
+
+  let added = 0;
+
+  for (const item of items.slice(0, 3000)) {
+
+    if (addBTSTNews(item)) {
+      added++;
+    }
+  }
+
+  cleanBTSTNewsCache();
+
+  return added;
+}
+
+// ---------- AUTOMATIC RECONNECT ----------
+
+function scheduleNewsReconnect() {
+
+  if (!NEWS_WS_URL) return;
+
+  if (newsReconnectTimer) return;
+
+  console.log(
+    '[NEWS WS RECONNECT]',
+    newsReconnectDelay + ' ms'
+  );
+
+  newsReconnectTimer = setTimeout(() => {
+
+    newsReconnectTimer = null;
+
+    startBTSTNewsWebSocket();
+
+  }, newsReconnectDelay);
+
+  newsReconnectDelay = Math.min(
+    newsReconnectDelay * 2,
+    CONFIG.WS_MAX_RECONNECT_MS
+  );
+}
+
+// ---------- LIVE NEWS WEBSOCKET ----------
+
+function startBTSTNewsWebSocket() {
+
+  if (!NEWS_WS_URL) {
+
+    console.log('[NEWS WS NOT CONFIGURED]');
+
+    return;
+  }
+
+  if (typeof WebSocket === 'undefined') {
+
+    console.error(
+      '[NEWS WS ERROR] NODE 22 REQUIRED'
+    );
+
+    return;
+  }
+
+  if (
+    newsSocket &&
+    (
+      newsSocket.readyState === 0 ||
+      newsSocket.readyState === 1
+    )
+  ) return;
+
+  try {
+
+    const url = new URL(NEWS_WS_URL);
+
+    if (url.protocol !== 'wss:') {
+
+      console.error(
+        '[NEWS WS ERROR] WSS URL REQUIRED'
+      );
+
+      return;
+    }
+
+    const socket = new WebSocket(url.href);
+
+    newsSocket = socket;
+
+    const connectTimeout = setTimeout(() => {
+
+      if (socket.readyState === 0) {
+        socket.close();
+      }
+
+    }, 15000);
+
+    socket.addEventListener('open', () => {
+
+      if (newsSocket !== socket) return;
+
+      clearTimeout(connectTimeout);
+
+      newsWSConnected = true;
+
+      newsReconnectDelay =
+        CONFIG.WS_RECONNECT_MS;
+
+      console.log('[NEWS WS CONNECTED]');
+
+      cleanBTSTNewsCache();
+    });
+
+    socket.addEventListener(
+      'message',
+      async event => {
+
+        try {
+
+          if (newsSocket !== socket) return;
+
+          let text;
+
+          if (typeof event.data === 'string') {
+
+            text = event.data;
+
+          } else if (
+            typeof event.data?.text === 'function'
+          ) {
+
+            if (event.data.size > 1048576) return;
+
+            text = await event.data.text();
+
+          } else {
+
+            text = Buffer.from(
+              event.data
+            ).toString('utf8');
+          }
+
+          if (
+            newsSocket !== socket ||
+            text.length > 1048576
+          ) return;
+
+          const data = JSON.parse(text);
+
+          processBTSTNewsMessage(data);
+
+        } catch (error) {
+
+          console.warn(
+            '[NEWS MESSAGE REJECT]',
+            error.message
+          );
+        }
+      }
+    );
+
+    socket.addEventListener('error', () => {
+
+      if (newsSocket !== socket) return;
+
+      console.error('[NEWS WS ERROR]');
+
+      newsWSConnected = false;
+
+      cleanBTSTNewsCache();
+
+      socket.close();
+    });
+
+    socket.addEventListener('close', () => {
+
+      clearTimeout(connectTimeout);
+
+      if (newsSocket !== socket) return;
+
+      newsWSConnected = false;
+      newsSocket = null;
+
+      cleanBTSTNewsCache();
+
+      console.log('[NEWS WS DISCONNECTED]');
+
+      scheduleNewsReconnect();
+    });
+
+  } catch (error) {
+
+    newsWSConnected = false;
+    newsSocket = null;
+
+    console.error(
+      '[NEWS WS CONNECTION FAILED]'
+    );
+
+    scheduleNewsReconnect();
+  }
+}
+
+// ---------- HTTP LIVE NEWS BACKUP ----------
+
+async function fetchBTSTNews() {
+
+  cleanBTSTNewsCache();
+
+  if (
+    !NEWS_FEED_URL ||
+    Date.now() - lastNewsHttpAttempt < 300000
+  ) {
+
+    return btstNewsCache.available
+      ? btstNewsCache.items
+      : [];
   }
 
   if (btstNewsRequest) {
-
     return btstNewsRequest;
-
   }
+
+  lastNewsHttpAttempt = Date.now();
 
   btstNewsRequest = (async () => {
 
     try {
 
       const headers = {
-
         Accept: 'application/json'
-
       };
 
-      if (BTST_NEWS_KEY) {
+      if (NEWS_API_KEY) {
 
         headers.Authorization =
-          'Bearer ' + BTST_NEWS_KEY;
-
+          'Bearer ' + NEWS_API_KEY;
       }
 
       const response = await fetch(
-
-        BTST_NEWS_URL,
-
+        NEWS_FEED_URL,
         {
-
           headers,
-
-          signal:
-            AbortSignal.timeout(30000)
-
+          signal: AbortSignal.timeout(30000)
         }
-
       );
 
       if (!response.ok) {
 
-        throw new Error(
-          'NEWS API HTTP ' +
-          response.status
-        );
+        await response.body?.cancel();
 
+        throw new Error(
+          'NEWS HTTP ' + response.status
+        );
       }
 
       const data = await response.json();
 
-      if (!Array.isArray(data.items)) {
-
-        throw new Error(
-          'INVALID NEWS FORMAT'
-        );
-
+      if (
+        !Array.isArray(data) &&
+        !Array.isArray(data?.items) &&
+        !Array.isArray(data?.data)
+      ) {
+        throw new Error('INVALID NEWS FORMAT');
       }
 
-      const now = Date.now();
+      const added =
+        processBTSTNewsMessage(data);
 
-      const items = data.items
+      lastNewsHttpSuccess = Date.now();
 
-        .filter(x => {
-
-          const time =
-            Date.parse(x.publishedAt);
-
-          return (
-
-            x.symbol &&
-
-            x.headline &&
-
-            Number.isFinite(time) &&
-
-            time <= now &&
-
-            now - time <=
-              BTST_NEWS_MAX_AGE
-
-          );
-
-        })
-
-        .map(x => ({
-
-          symbol: String(
-            x.symbol
-          ).trim().toUpperCase(),
-
-          headline: String(
-            x.headline
-          ),
-
-          sentiment: String(
-            x.sentiment || 'neutral'
-          ).trim().toLowerCase(),
-
-          publishedAt:
-            x.publishedAt,
-
-          url: x.url || ''
-
-        }));
-
-      btstNewsCache.items = items;
-
-      btstNewsCache.updatedAt =
-        Date.now();
-
-      btstNewsCache.available = true;
+      cleanBTSTNewsCache();
 
       console.log(
-        '[LIVE NEWS LOADED]',
-        items.length
+        '[LIVE NEWS HTTP BACKUP]',
+        added
       );
 
-      return items;
-
     } catch (error) {
-
-      btstNewsCache.available = false;
-
-      btstNewsCache.items = [];
 
       console.error(
         '[NEWS API ERROR]',
         error.message
       );
 
-      return [];
-
+      cleanBTSTNewsCache();
     }
+
+    return btstNewsCache.available
+      ? btstNewsCache.items
+      : [];
 
   })();
 
@@ -1328,11 +1418,8 @@ async function fetchBTSTNews() {
   } finally {
 
     btstNewsRequest = null;
-
   }
-
 }
-
 
 // ---------- STOCK NEWS FILTER ----------
 
@@ -1340,32 +1427,14 @@ async function getBTSTStockNews(symbol) {
 
   const items = await fetchBTSTNews();
 
-  const name = String(
-    symbol
-  ).trim().toUpperCase();
+  const name = String(symbol)
+    .trim()
+    .toUpperCase();
 
-  const now = Date.now();
-
-  return items.filter(x => {
-
-    const time =
-      Date.parse(x.publishedAt);
-
-    return (
-
-      x.symbol === name &&
-
-      now - time <=
-        BTST_NEWS_MAX_AGE &&
-
-      time <= now
-
-    );
-
-  });
-
+  return items.filter(
+    x => x.symbol === name
+  );
 }
-
 
 // ---------- NEWS SENTIMENT ----------
 
@@ -1379,26 +1448,16 @@ function analyseBTSTNews(items) {
       item.headline.trim().toLowerCase();
 
     unique.set(key, item);
-
   }
 
-  const news =
-    Array.from(unique.values());
+  const news = Array.from(unique.values());
 
-  const positive = news.filter(x =>
-
-    x.sentiment === 'positive' ||
-
-    x.sentiment === 'bullish'
-
+  const positive = news.filter(
+    x => x.sentiment === 'positive'
   );
 
-  const negative = news.filter(x =>
-
-    x.sentiment === 'negative' ||
-
-    x.sentiment === 'bearish'
-
+  const negative = news.filter(
+    x => x.sentiment === 'negative'
   );
 
   let sentiment = 'NEUTRAL';
@@ -1423,28 +1482,16 @@ function analyseBTSTNews(items) {
   ) {
 
     sentiment = 'MIXED';
-
   }
 
   return {
-
     sentiment,
-
-    positiveCount:
-      positive.length,
-
-    negativeCount:
-      negative.length,
-
-    totalNews:
-      news.length,
-
+    positiveCount: positive.length,
+    negativeCount: negative.length,
+    totalNews: news.length,
     headlines: news
-
   };
-
 }
-
 
 // ---------- FINAL NEWS CONFIRMATION ----------
 
@@ -1452,10 +1499,9 @@ async function confirmBTSTNews(result) {
 
   if (!result) return null;
 
-  const items =
-    await getBTSTStockNews(
-      result.symbol
-    );
+  const items = await getBTSTStockNews(
+    result.symbol
+  );
 
   if (
     !btstNewsCache.available ||
@@ -1469,22 +1515,16 @@ async function confirmBTSTNews(result) {
     );
 
     return null;
-
   }
 
-  const news =
-    analyseBTSTNews(items);
+  const news = analyseBTSTNews(items);
 
   const bullishConfirmed =
-
     result.signal === 'BTST CE BUY' &&
-
     news.sentiment === 'POSITIVE';
 
   const bearishConfirmed =
-
     result.signal === 'BTST PE BUY' &&
-
     news.sentiment === 'NEGATIVE';
 
   if (
@@ -1492,71 +1532,44 @@ async function confirmBTSTNews(result) {
     !bearishConfirmed
   ) {
 
-    console.log(
-      '[BTST NEWS REJECT]',
-      {
-
-        symbol: result.symbol,
-
-        signal: result.signal,
-
-        sentiment: news.sentiment
-
-      }
-    );
+    console.log('[BTST NEWS REJECT]', {
+      symbol: result.symbol,
+      signal: result.signal,
+      sentiment: news.sentiment
+    });
 
     return null;
-
   }
 
-  console.log(
-    '[BTST NEWS CONFIRMED]',
-    {
-
-      symbol: result.symbol,
-
-      signal: result.signal,
-
-      sentiment: news.sentiment
-
-    }
-  );
+  console.log('[BTST NEWS CONFIRMED]', {
+    symbol: result.symbol,
+    signal: result.signal,
+    sentiment: news.sentiment
+  });
 
   return {
-
     ...result,
 
     newsConfirmed: true,
 
-    newsSentiment:
-      news.sentiment,
+    newsSentiment: news.sentiment,
 
-    positiveNews:
-      news.positiveCount,
+    positiveNews: news.positiveCount,
 
-    negativeNews:
-      news.negativeCount,
+    negativeNews: news.negativeCount,
 
-    totalNews:
-      news.totalNews,
+    totalNews: news.totalNews,
 
-    headlines:
-      news.headlines,
+    headlines: news.headlines,
 
     gapExpectation:
-
       bullishConfirmed
-
         ? 'POSSIBLE GAP UP'
-
         : 'POSSIBLE GAP DOWN',
 
     status: 'NEWS_CONFIRMED'
-
   };
-
 }
-
 
 // ---------- TECHNICAL + NEWS SCANNER ----------
 
@@ -1565,30 +1578,50 @@ async function scanBTSTWithNews(item) {
   const technical =
     await scanBTSTStock(item);
 
-  if (!technical) {
+  if (!technical) return null;
 
-    return null;
-
-  }
-
-  return await confirmBTSTNews(
-    technical
-  );
-
+  return await confirmBTSTNews(technical);
 }
 
+// ---------- NEWS SERVICE START ----------
+
+let newsServiceStarted = false;
+
+function startBTSTNewsService() {
+
+  if (newsServiceStarted) return;
+
+  newsServiceStarted = true;
+
+  startBTSTNewsWebSocket();
+
+  fetchBTSTNews().catch(error => {
+
+    addError(error.message);
+  });
+
+  setInterval(() => {
+
+    cleanBTSTNewsCache();
+
+    fetchBTSTNews().catch(error => {
+
+      addError(error.message);
+    });
+
+  }, 60000);
+
+  console.log('[LIVE NEWS SERVICE STARTED]');
+  console.log('[NEWS CACHE] 24 HOURS');
+  console.log('[DUPLICATE NEWS PROTECTION ON]');
+}
 
 // ---------- PART 5 START ----------
 // AUTOMATIC OPTION STRIKE SELECTION
 
 function roundBTST(value) {
-
-  return Math.round(
-    value * 100
-  ) / 100;
-
+  return Math.round(value * 100) / 100;
 }
-
 
 // ---------- OPTION CHAIN ----------
 
@@ -1598,25 +1631,17 @@ async function getBTSTOptionChain(
 ) {
 
   const path =
-
     '/v2/option/chain?instrument_key=' +
-
     encodeURIComponent(underlyingKey) +
-
     '&expiry_date=' +
-
     encodeURIComponent(expiry);
 
   const response = await api(path);
 
   return Array.isArray(response?.data)
-
     ? response.data
-
     : [];
-
 }
-
 
 // ---------- AUTOMATIC STRIKE ----------
 
@@ -1626,11 +1651,7 @@ async function selectBTSTStrike(result) {
     !result ||
     !result.technicalConfirmed ||
     !result.newsConfirmed
-  ) {
-
-    return null;
-
-  }
+  ) return null;
 
   const side = result.optionType;
 
@@ -1638,14 +1659,10 @@ async function selectBTSTStrike(result) {
     return null;
   }
 
-  // MINIMUM 7 CALENDAR DAYS TO EXPIRY
+  // MINIMUM 7 DAYS EXPIRY
 
   const minExpiry = istDate(
-
-    new Date(
-      Date.now() + 7 * 86400000
-    )
-
+    new Date(Date.now() + 7 * 86400000)
   );
 
   const contracts = state.options.filter(x =>
@@ -1656,7 +1673,6 @@ async function selectBTSTStrike(result) {
     x.instrument_type === side &&
 
     x.expiry >= minExpiry
-
   );
 
   if (!contracts.length) {
@@ -1668,35 +1684,26 @@ async function selectBTSTStrike(result) {
     );
 
     return null;
-
   }
 
   const expiry = contracts
-
     .map(x => x.expiry)
-
     .sort()[0];
 
   const contractMap = new Map(
 
     contracts
-
       .filter(x => x.expiry === expiry)
-
       .map(x => [
         x.instrument_key,
         x
       ])
-
   );
 
   const chain =
     await getBTSTOptionChain(
-
       result.underlyingKey,
-
       expiry
-
     );
 
   const selected = [];
@@ -1704,9 +1711,7 @@ async function selectBTSTStrike(result) {
   for (const row of chain) {
 
     const option = side === 'CE'
-
       ? row.call_options
-
       : row.put_options;
 
     if (!option) continue;
@@ -1717,29 +1722,17 @@ async function selectBTSTStrike(result) {
 
     if (!contract) continue;
 
-    const market =
-      option.market_data || {};
+    const market = option.market_data || {};
+    const greeks = option.option_greeks || {};
 
-    const greeks =
-      option.option_greeks || {};
+    const premium = Number(market.ltp);
+    const bid = Number(market.bid_price);
+    const ask = Number(market.ask_price);
 
-    const premium =
-      Number(market.ltp);
+    const delta = Number(greeks.delta);
 
-    const bid =
-      Number(market.bid_price);
-
-    const ask =
-      Number(market.ask_price);
-
-    const delta =
-      Number(greeks.delta);
-
-    const oi =
-      Number(market.oi);
-
-    const volume =
-      Number(market.volume);
+    const oi = Number(market.oi);
+    const volume = Number(market.volume);
 
     const strike =
       Number(contract.strike_price);
@@ -1751,7 +1744,6 @@ async function selectBTSTStrike(result) {
       Number(row.underlying_spot_price);
 
     if (
-
       ![
         premium,
         bid,
@@ -1765,38 +1757,26 @@ async function selectBTSTStrike(result) {
       ].every(Number.isFinite) ||
 
       premium < 5 ||
-
       bid <= 0 ||
-
       ask < bid ||
-
       oi <= 0 ||
-
       volume <= 0 ||
-
       spot <= 0 ||
-
       strike <= 0 ||
-
       !Number.isInteger(lotSize) ||
-
       lotSize <= 0
 
     ) continue;
 
-
-    // ---------- OTM STRIKE ONLY ----------
+    // OTM STRIKE ONLY
 
     const isOTM = side === 'CE'
-
       ? strike > spot
-
       : strike < spot;
 
     if (!isOTM) continue;
 
-
-    // ---------- DELTA FILTER ----------
+    // DELTA FILTER
 
     const deltaPass = side === 'CE'
 
@@ -1808,38 +1788,28 @@ async function selectBTSTStrike(result) {
 
     if (!deltaPass) continue;
 
-
-    // ---------- BID ASK SPREAD ----------
+    // BID ASK SPREAD
 
     const spread =
-
       ((ask - bid) / bid) * 100;
 
     if (
       spread > CONFIG.MAX_SPREAD
     ) continue;
 
-
-    // ---------- CAPITAL PROTECTION ----------
+    // CAPITAL AND RISK PROTECTION
 
     const premiumCost =
       ask * lotSize;
 
     const plannedRisk =
-
       premiumCost *
       CONFIG.STOP_LOSS_PERCENT / 100;
 
     if (
-
       premiumCost > CONFIG.CAPITAL ||
-
       plannedRisk > CONFIG.MAX_RISK
-
     ) continue;
-
-
-    // ---------- VALID OPTION ----------
 
     selected.push({
 
@@ -1852,21 +1822,16 @@ async function selectBTSTStrike(result) {
       optionType: side,
 
       strike,
-
       expiry,
 
       spotPrice: spot,
 
       premium,
-
       bid,
-
       ask,
-
       delta,
 
       optionOI: oi,
-
       optionVolume: volume,
 
       spread: roundBTST(spread),
@@ -1878,13 +1843,10 @@ async function selectBTSTStrike(result) {
 
       quoteFetchedAt:
         new Date().toISOString()
-
     });
-
   }
 
-
-  // ---------- BEST STRIKE SELECTION ----------
+  // BEST STRIKE SELECTION
 
   selected.sort((a, b) =>
 
@@ -1895,7 +1857,6 @@ async function selectBTSTStrike(result) {
     b.optionVolume - a.optionVolume ||
 
     b.optionOI - a.optionOI
-
   );
 
   const best = selected[0];
@@ -1903,31 +1864,21 @@ async function selectBTSTStrike(result) {
   if (!best) {
 
     console.log(
-
       '[BTST OPTION REJECT]',
-
       result.symbol,
-
       'DELTA / SPREAD / RISK FILTER'
-
     );
 
     return null;
-
   }
 
   console.log(
-
     '[BTST OPTION SELECTED]',
-
     JSON.stringify(best)
-
   );
 
   return best;
-
 }
-
 
 // ---------- ENTRY SL TARGET ----------
 
@@ -1941,123 +1892,78 @@ function calculateBTSTLevels(option) {
   const stopLoss = roundBTST(
 
     entry *
-
-    (
-      1 -
-      CONFIG.STOP_LOSS_PERCENT / 100
-    )
-
+    (1 - CONFIG.STOP_LOSS_PERCENT / 100)
   );
 
   const target1 = roundBTST(
 
     entry *
-
-    (
-      1 +
-      CONFIG.TARGET1_PERCENT / 100
-    )
-
+    (1 + CONFIG.TARGET1_PERCENT / 100)
   );
 
   const target2 = roundBTST(
 
     entry *
-
-    (
-      1 +
-      CONFIG.TARGET2_PERCENT / 100
-    )
-
+    (1 + CONFIG.TARGET2_PERCENT / 100)
   );
 
-  const quantity =
-    option.lotSize;
+  const quantity = option.lotSize;
 
   const riskPerLot = roundBTST(
-
     (entry - stopLoss) * quantity
-
   );
 
   const premiumCost = roundBTST(
-
     entry * quantity
-
   );
 
   if (
-
     !Number.isFinite(riskPerLot) ||
-
     entry <= 0 ||
-
     stopLoss <= 0 ||
-
     stopLoss >= entry ||
-
     riskPerLot > CONFIG.MAX_RISK ||
-
     premiumCost > CONFIG.CAPITAL
-
   ) return null;
 
   return {
 
     entry,
-
     stopLoss,
-
     target1,
-
     target2,
 
     quantity,
-
     lots: 1,
 
     riskPerLot,
-
     premiumCost,
 
-    maxPremiumLoss:
-      premiumCost,
+    maxPremiumLoss: premiumCost,
 
     target1Profit: roundBTST(
-
       (target1 - entry) * quantity
-
     ),
 
     target2Profit: roundBTST(
-
       (target2 - entry) * quantity
-
     ),
 
     riskReward1: '1:1.5',
-
     riskReward2: '1:2.5',
 
     overnightRisk: true
-
   };
-
 }
-
 
 // ---------- FINAL BTST SIGNAL ----------
 
 async function createBTSTSignal(result) {
 
   if (
-
     !result ||
-
     !result.technicalConfirmed ||
-
     !result.newsConfirmed
-
   ) return null;
 
   try {
@@ -2072,56 +1978,55 @@ async function createBTSTSignal(result) {
 
     if (!levels) return null;
 
-
-    // ---------- SIGNAL FRESHNESS ----------
+    // SIGNAL FRESHNESS CHECK
 
     const candleAge =
-
       Date.now() -
-
       Date.parse(result.candleTime) -
-
       300000;
 
     if (
-
       !Number.isFinite(candleAge) ||
-
       candleAge < 0 ||
-
       candleAge >= 300000
-
     ) {
 
       console.log(
-
         '[BTST STALE SIGNAL REJECT]',
-
         result.symbol
-
       );
 
       return null;
-
     }
 
+    // RECHECK LATEST NEWS
 
-    // ---------- FINAL SIGNAL OUTPUT ----------
+    const confirmed =
+      await confirmBTSTNews(result);
+
+    if (!confirmed) return null;
+
+    const finalAge =
+      Date.now() -
+      Date.parse(result.candleTime) -
+      300000;
+
+    if (
+      finalAge < 0 ||
+      finalAge >= 300000 ||
+      Date.now() -
+      Date.parse(option.quoteFetchedAt) > 30000
+    ) return null;
 
     const signal = {
 
-      ...result,
-
+      ...confirmed,
       ...option,
-
       ...levels,
 
       action:
-
         result.optionType === 'CE'
-
           ? 'BUY CE'
-
           : 'BUY PE',
 
       strategy: 'BTST',
@@ -2141,15 +2046,11 @@ async function createBTSTSignal(result) {
       autoOrder: false,
 
       dataSource: 'UPSTOX'
-
     };
 
     console.log(
-
       '[BTST FINAL SIGNAL]',
-
       JSON.stringify(signal)
-
     );
 
     return signal;
@@ -2159,21 +2060,14 @@ async function createBTSTSignal(result) {
     addError(error.message);
 
     console.error(
-
       '[BTST SIGNAL ERROR]',
-
       result.symbol,
-
       error.message
-
     );
 
     return null;
-
   }
-
 }
-
 
 // ---------- PART 6 START ----------
 // AUTOMATIC BTST SCANNER
@@ -2185,44 +2079,34 @@ let profitMonitorRunning = false;
 
 const BTST_MAX_SIGNALS = 1;
 
-const BTST_SCAN_START = 920;
+const BTST_SCAN_START =
+  CONFIG.SCAN_HOUR * 60 +
+  CONFIG.SCAN_MINUTE;
 
 const BTST_SCAN_END = 928;
 
 const btstDailySignals = new Set();
-
 
 // ---------- IST MARKET TIME ----------
 
 function getBTSTMarketTime() {
 
   const parts = new Intl.DateTimeFormat(
-
     'en-GB',
-
     {
-
       timeZone: 'Asia/Kolkata',
-
       weekday: 'short',
-
       hour: '2-digit',
-
       minute: '2-digit',
-
       hourCycle: 'h23'
-
     }
-
   ).formatToParts(new Date());
 
   const p = Object.fromEntries(
-
     parts.map(x => [
       x.type,
       x.value
     ])
-
   );
 
   return {
@@ -2230,25 +2114,18 @@ function getBTSTMarketTime() {
     date: istDate(),
 
     weekday: [
-
       'Mon',
       'Tue',
       'Wed',
       'Thu',
       'Fri'
-
     ].includes(p.weekday),
 
     minutes:
-
       Number(p.hour) * 60 +
-
       Number(p.minute)
-
   };
-
 }
-
 
 // ---------- SCAN TIME CHECK ----------
 
@@ -2263,11 +2140,8 @@ function isBTSTScanTime() {
     t.minutes >= BTST_SCAN_START &&
 
     t.minutes < BTST_SCAN_END
-
   );
-
 }
-
 
 // ---------- MAIN BTST SCANNER ----------
 
@@ -2278,7 +2152,6 @@ async function scanBTST() {
     return {
       status: 'ALREADY_RUNNING'
     };
-
   }
 
   if (!isBTSTScanTime()) {
@@ -2286,7 +2159,6 @@ async function scanBTST() {
     return {
       status: 'OUTSIDE_SCAN_TIME'
     };
-
   }
 
   const today = istDate();
@@ -2296,7 +2168,6 @@ async function scanBTST() {
     return {
       status: 'TODAY_SCAN_COMPLETED'
     };
-
   }
 
   state.running = true;
@@ -2307,7 +2178,6 @@ async function scanBTST() {
   let scanned = 0;
 
   const candidates = [];
-
   const output = [];
 
   try {
@@ -2317,7 +2187,16 @@ async function scanBTST() {
       today
     );
 
-    // ---------- INSTRUMENT CHECK ----------
+    // DAILY DUPLICATE PROTECTION
+
+    for (const key of btstDailySignals) {
+
+      if (!key.startsWith(today + '_')) {
+        btstDailySignals.delete(key);
+      }
+    }
+
+    // INSTRUMENT CHECK
 
     const ready =
       await ensureInstruments();
@@ -2327,10 +2206,9 @@ async function scanBTST() {
       return {
         status: 'INSTRUMENTS_NOT_READY'
       };
-
     }
 
-    // ---------- LIVE NEWS ----------
+    // LIVE NEWS CHECK
 
     const news =
       await fetchBTSTNews();
@@ -2344,47 +2222,40 @@ async function scanBTST() {
       return {
         status: 'NO_LIVE_NEWS'
       };
-
     }
 
-    // ---------- NEWS SHORTLIST ----------
+    // NEWS SHORTLIST
 
     const newsSymbols = new Set(
 
       news.filter(x =>
 
         [
-
           'positive',
           'negative',
           'bullish',
           'bearish'
-
         ].includes(x.sentiment)
 
       ).map(x => x.symbol)
-
     );
 
     const shortlist = state.stocks.filter(
 
       x => newsSymbols.has(
 
-        String(x.symbol).toUpperCase()
-
+        String(x.symbol)
+          .trim()
+          .toUpperCase()
       )
-
     );
 
     console.log(
-
       '[BTST NEWS SHORTLIST]',
-
       shortlist.length
-
     );
 
-    // ---------- LOW MEMORY SCAN ----------
+    // LOW MEMORY SCAN
 
     for (const item of shortlist) {
 
@@ -2395,14 +2266,9 @@ async function scanBTST() {
       try {
 
         console.log(
-
           '[BTST SCAN PROGRESS]',
-
-          scanned + '/' +
-          shortlist.length,
-
+          scanned + '/' + shortlist.length,
           item.symbol
-
         );
 
         const result =
@@ -2411,20 +2277,17 @@ async function scanBTST() {
         if (result) {
 
           candidates.push(result);
-
         }
 
       } catch (error) {
 
         addError(error.message);
-
       }
 
       await sleep(250);
-
     }
 
-    // ---------- CANDIDATE RANKING ----------
+    // BEST CANDIDATE RANKING
 
     function score(x) {
 
@@ -2435,18 +2298,14 @@ async function scanBTST() {
         Math.min(x.oiChangePercent, 10) * 3 +
 
         Math.abs(x.priceChangePercent) * 10
-
       );
-
     }
 
     candidates.sort(
-
       (a, b) => score(b) - score(a)
-
     );
 
-    // ---------- FINAL SIGNAL ----------
+    // FINAL SIGNAL
 
     for (const candidate of candidates) {
 
@@ -2459,32 +2318,23 @@ async function scanBTST() {
       const key = [
 
         today,
-
         candidate.symbol,
-
         candidate.signal
 
       ].join('_');
 
       const alreadyExists =
-        state.signals.some(x =>
-
-          x.tradeDate === today
-
+        state.signals.some(
+          x => x.tradeDate === today
         );
 
       if (
-
         alreadyExists ||
-
         btstDailySignals.has(key)
-
       ) continue;
 
       const signal =
-        await createBTSTSignal(
-          candidate
-        );
+        await createBTSTSignal(candidate);
 
       if (!signal) continue;
 
@@ -2493,7 +2343,6 @@ async function scanBTST() {
       btstDailySignals.add(key);
 
       state.signals.unshift(signal);
-
       state.alerts.unshift(signal);
 
       state.signals =
@@ -2504,37 +2353,41 @@ async function scanBTST() {
 
       output.push(signal);
 
+      lastBTSTScanDate = today;
+
+      saveBTSTHistory();
+
       console.log(
-
         '[BTST LIVE SIGNAL]',
-
         JSON.stringify(signal)
-
       );
-
     }
 
-    lastBTSTScanDate = today;
+    // RETRY IF NO VALID SIGNAL
+
+    if (
+      output.length > 0 ||
+      state.signals.some(
+        x => x.tradeDate === today
+      )
+    ) {
+
+      lastBTSTScanDate = today;
+    }
 
     state.lastScan =
       new Date().toISOString();
 
+    saveBTSTHistory();
+
     console.log(
-
       '[BTST SCAN COMPLETE]',
-
       {
-
         shortlisted: shortlist.length,
-
         scanned,
-
         candidates: candidates.length,
-
         signals: output.length
-
       }
-
     );
 
     logMemory();
@@ -2550,7 +2403,6 @@ async function scanBTST() {
       signals: output,
 
       lastScan: state.lastScan
-
     };
 
   } catch (error) {
@@ -2558,11 +2410,8 @@ async function scanBTST() {
     addError(error.message);
 
     console.error(
-
       '[BTST SCAN ERROR]',
-
       error.message
-
     );
 
     return {
@@ -2570,17 +2419,13 @@ async function scanBTST() {
       status: 'ERROR',
 
       message: error.message
-
     };
 
   } finally {
 
     state.running = false;
-
   }
-
 }
-
 
 // ---------- AUTO 3:20 PM SCANNER ----------
 
@@ -2601,25 +2446,18 @@ function startBTSTAutoScanner() {
     scanBTST().catch(error => {
 
       addError(error.message);
-
     });
 
   }, 15000);
 
   console.log(
-
     '[BTST AUTO SCANNER STARTED]'
-
   );
 
   console.log(
-
     '[SCAN TIME] 03:20 PM IST'
-
   );
-
 }
-
 
 // ---------- LIVE OPTION QUOTE ----------
 
@@ -2630,16 +2468,14 @@ async function getBTSTOptionQuote(key) {
     '/v2/market-quote/quotes?instrument_key=' +
 
     encodeURIComponent(key)
-
   );
 
-  const quotes =
-    Object.values(response?.data || {});
+  const quotes = Object.values(
+    response?.data || {}
+  );
 
-  const quote = quotes.find(x =>
-
-    x.instrument_token === key
-
+  const quote = quotes.find(
+    x => x.instrument_token === key
   );
 
   if (!quote) return null;
@@ -2650,27 +2486,37 @@ async function getBTSTOptionQuote(key) {
   const bid =
     Number(quote.depth?.buy?.[0]?.price);
 
-  const tradeTime =
-    new Date(quote.last_trade_time).getTime();
+  const rawTime =
+    quote.last_trade_time;
 
-  const age = Date.now() - tradeTime;
+  if (!rawTime) return null;
+
+  let tradeTime;
+
+  if (/^\d+$/.test(String(rawTime))) {
+
+    tradeTime = Number(rawTime);
+
+    if (tradeTime < 1e12) {
+      tradeTime *= 1000;
+    }
+
+  } else {
+
+    tradeTime = Date.parse(rawTime);
+  }
+
+  const age =
+    Date.now() - tradeTime;
 
   if (
-
     !Number.isFinite(premium) ||
-
     !Number.isFinite(bid) ||
-
     !Number.isFinite(age) ||
-
     premium <= 0 ||
-
     bid <= 0 ||
-
     age < 0 ||
-
     age > 60000
-
   ) return null;
 
   return {
@@ -2681,11 +2527,8 @@ async function getBTSTOptionQuote(key) {
 
     tradeTime:
       new Date(tradeTime).toISOString()
-
   };
-
 }
-
 
 // ---------- NEXT DAY PROFIT BOOKING ----------
 
@@ -2719,7 +2562,6 @@ async function monitorBTSTProfit() {
 
         x.profitBookingStatus ===
           'NEXT_DAY_WATCH'
-
     );
 
     for (const signal of pending) {
@@ -2731,41 +2573,34 @@ async function monitorBTSTProfit() {
           signal.profitBookingStatus =
             'EXPIRY_REVIEW_REQUIRED';
 
+          saveBTSTHistory();
+
           console.warn(
-
             '[BTST EXPIRY REVIEW]',
-
             signal.symbol
-
           );
 
           continue;
-
         }
 
         const quote =
           await getBTSTOptionQuote(
-
             signal.optionInstrumentKey
-
           );
 
         if (!quote) continue;
 
-        // SELL EXIT USES LIVE BID
+        // LIVE SELL EXIT PRICE
 
         const exitPrice = quote.bid;
 
         const points =
-
           exitPrice - signal.entry;
 
         const profitPercent =
-
-          (points / signal.entry) * 100;
+          points / signal.entry * 100;
 
         const profitAmount =
-
           points * signal.quantity;
 
         signal.livePremium =
@@ -2785,46 +2620,48 @@ async function monitorBTSTProfit() {
         // TARGET 2
 
         if (
-
           exitPrice >= signal.target2
-
         ) {
 
           reason = 'TARGET_2_HIT';
-
         }
 
         // TARGET 1
 
         else if (
-
           exitPrice >= signal.target1
-
         ) {
 
           reason = 'TARGET_1_HIT';
-
         }
 
         // STOP LOSS
 
         else if (
-
           exitPrice <= signal.stopLoss
-
         ) {
 
           reason = 'STOP_LOSS_HIT';
-
         }
 
-        // 9:25 AM TIME EXIT REVIEW
+        // 9:25 AM EXIT REVIEW
 
         else if (t.minutes >= 565) {
 
           reason = 'TIME_EXIT_REVIEW';
-
         }
+
+        console.log(
+          '[BTST LIVE PROFIT]',
+          {
+            symbol: signal.symbol,
+            entry: signal.entry,
+            liveBid: exitPrice,
+            profit: roundBTST(profitAmount),
+            profitPercent:
+              roundBTST(profitPercent)
+          }
+        );
 
         if (!reason) continue;
 
@@ -2881,7 +2718,6 @@ async function monitorBTSTProfit() {
           orderExecuted: false,
 
           dataSource: 'UPSTOX'
-
         };
 
         signal.profitBookingStatus =
@@ -2894,12 +2730,11 @@ async function monitorBTSTProfit() {
         state.profitBooking =
           state.profitBooking.slice(0, 100);
 
+        saveBTSTHistory();
+
         console.log(
-
           '[BTST PROFIT BOOKING ALERT]',
-
           JSON.stringify(alert)
-
         );
 
       } catch (error) {
@@ -2907,27 +2742,18 @@ async function monitorBTSTProfit() {
         addError(error.message);
 
         console.error(
-
           '[BTST EXIT ERROR]',
-
           signal.symbol,
-
           error.message
-
         );
-
       }
-
     }
 
   } finally {
 
     profitMonitorRunning = false;
-
   }
-
 }
-
 
 // ---------- AUTO PROFIT MONITOR ----------
 
@@ -2938,22 +2764,17 @@ function startProfitMonitor() {
     monitorBTSTProfit().catch(error => {
 
       addError(error.message);
-
     });
 
   }, 15000);
 
   console.log(
-
     '[NEXT DAY PROFIT MONITOR STARTED]'
-
   );
-
 }
 
-
 // ---------- PART 7 START ----------
-// SERVER + HISTORY + RAM PROTECTION
+// SERVER + HISTORY + WEBSOCKET
 
 const crypto = require('crypto');
 
@@ -2962,9 +2783,7 @@ const HISTORY_FILE =
   './btst-history.json';
 
 let startupLoading = false;
-
 let servicesStarted = false;
-
 
 // ---------- SIGNAL HISTORY SAVE ----------
 
@@ -2974,9 +2793,11 @@ function saveBTSTHistory() {
 
     const history = {
 
-      signals: state.signals.slice(0, 100),
+      signals:
+        state.signals.slice(0, 100),
 
-      alerts: state.alerts.slice(0, 100),
+      alerts:
+        state.alerts.slice(0, 100),
 
       profitBooking:
         state.profitBooking.slice(0, 100),
@@ -2987,7 +2808,6 @@ function saveBTSTHistory() {
 
       updatedAt:
         new Date().toISOString()
-
     };
 
     fs.writeFileSync(
@@ -2995,7 +2815,6 @@ function saveBTSTHistory() {
       HISTORY_FILE + '.tmp',
 
       JSON.stringify(history)
-
     );
 
     fs.renameSync(
@@ -3003,7 +2822,6 @@ function saveBTSTHistory() {
       HISTORY_FILE + '.tmp',
 
       HISTORY_FILE
-
     );
 
     return true;
@@ -3011,19 +2829,13 @@ function saveBTSTHistory() {
   } catch (error) {
 
     console.error(
-
       '[HISTORY SAVE ERROR]',
-
       error.message
-
     );
 
     return false;
-
   }
-
 }
-
 
 // ---------- SIGNAL HISTORY LOAD ----------
 
@@ -3033,12 +2845,9 @@ function loadBTSTHistory() {
 
     if (!fs.existsSync(HISTORY_FILE)) {
 
-      console.log(
-        '[NEW SIGNAL HISTORY]'
-      );
+      console.log('[NEW SIGNAL HISTORY]');
 
       return;
-
     }
 
     const data = JSON.parse(
@@ -3047,7 +2856,6 @@ function loadBTSTHistory() {
         HISTORY_FILE,
         'utf8'
       )
-
     );
 
     state.signals =
@@ -3072,27 +2880,18 @@ function loadBTSTHistory() {
       data.lastBTSTScanDate || '';
 
     console.log(
-
       '[SIGNAL HISTORY LOADED]',
-
       state.signals.length
-
     );
 
   } catch (error) {
 
     console.error(
-
       '[HISTORY LOAD ERROR]',
-
       error.message
-
     );
-
   }
-
 }
-
 
 // ---------- RAM PROTECTION ----------
 
@@ -3102,14 +2901,15 @@ function startRAMProtection() {
 
     const ram = ramUsage();
 
-    if (ram < 350) return;
+    cleanBTSTNewsCache();
+
+    if (
+      ram < CONFIG.RAM_WARNING_MB
+    ) return;
 
     console.warn(
-
       '[HIGH RAM WARNING]',
-
       ram + ' MB'
-
     );
 
     state.errors =
@@ -3131,23 +2931,19 @@ function startRAMProtection() {
       if (typeof global.gc === 'function') {
 
         global.gc();
-
       }
-
     }
 
   }, 30000);
 
-  console.log(
-    '[RAM MONITOR STARTED]'
-  );
-
+  console.log('[RAM MONITOR STARTED]');
 }
-
 
 // ---------- HEALTH STATUS ----------
 
 function getBTSTHealth() {
+
+  cleanBTSTNewsCache();
 
   return {
 
@@ -3155,16 +2951,36 @@ function getBTSTHealth() {
 
     version: CONFIG.VERSION,
 
-    tokenConfigured: Boolean(TOKEN),
+    tokenConfigured:
+      Boolean(TOKEN),
 
     apiKeyConfigured:
       Boolean(SCANNER_API_KEY),
 
     newsConfigured:
-      Boolean(NEWS_FEED_URL),
+      Boolean(
+        NEWS_WS_URL ||
+        NEWS_FEED_URL
+      ),
+
+    newsWebSocketConnected:
+      newsWSConnected,
 
     newsAvailable:
       btstNewsCache.available,
+
+    newsCacheCount:
+      btstNewsCache.items.length,
+
+    newsCacheHours:
+      CONFIG.NEWS_CACHE_HOURS,
+
+    newsLastUpdated:
+      btstNewsCache.updatedAt
+        ? new Date(
+            btstNewsCache.updatedAt
+          ).toISOString()
+        : null,
 
     instrumentReady:
       state.instrumentReady,
@@ -3190,15 +3006,17 @@ function getBTSTHealth() {
     totalSignals:
       state.signals.length,
 
+    profitBookingCount:
+      state.profitBooking.length,
+
+    scanTime: '03:20 PM IST',
+
     autoOrder: false,
 
     time:
       new Date().toISOString()
-
   };
-
 }
-
 
 // ---------- JSON RESPONSE ----------
 
@@ -3209,14 +3027,13 @@ function sendJSON(res, status, data) {
     'Content-Type':
       'application/json; charset=utf-8',
 
-    'Cache-Control': 'no-store'
+    'Cache-Control': 'no-store',
 
+    'X-Content-Type-Options': 'nosniff'
   });
 
   res.end(JSON.stringify(data));
-
 }
-
 
 // ---------- API KEY SECURITY ----------
 
@@ -3227,7 +3044,6 @@ function validScannerKey(req) {
   const supplied = String(
 
     req.headers['x-api-key'] || ''
-
   );
 
   const a = Buffer.from(supplied);
@@ -3241,11 +3057,8 @@ function validScannerKey(req) {
     a.length === b.length &&
 
     crypto.timingSafeEqual(a, b)
-
   );
-
 }
-
 
 // ---------- HTTP SERVER ----------
 
@@ -3255,27 +3068,20 @@ const server = http.createServer(
 
     try {
 
-      const origin =
-        req.headers.origin;
+      const origin = req.headers.origin;
 
       res.setHeader('Vary', 'Origin');
 
       if (origin) {
 
         if (
-
           !DASHBOARD_ORIGIN ||
-
           origin !== DASHBOARD_ORIGIN
-
         ) {
 
           return sendJSON(res, 403, {
-
             error: 'ORIGIN_NOT_ALLOWED'
-
           });
-
         }
 
         res.setHeader(
@@ -3283,7 +3089,6 @@ const server = http.createServer(
           'Access-Control-Allow-Origin',
 
           DASHBOARD_ORIGIN
-
         );
 
         res.setHeader(
@@ -3291,7 +3096,6 @@ const server = http.createServer(
           'Access-Control-Allow-Headers',
 
           'Content-Type, x-api-key'
-
         );
 
         res.setHeader(
@@ -3299,9 +3103,7 @@ const server = http.createServer(
           'Access-Control-Allow-Methods',
 
           'GET, OPTIONS'
-
         );
-
       }
 
       if (req.method === 'OPTIONS') {
@@ -3309,7 +3111,6 @@ const server = http.createServer(
         res.writeHead(204);
 
         return res.end();
-
       }
 
       if (req.method !== 'GET') {
@@ -3317,9 +3118,7 @@ const server = http.createServer(
         return sendJSON(res, 405, {
 
           error: 'METHOD_NOT_ALLOWED'
-
         });
-
       }
 
       const url = new URL(
@@ -3327,23 +3126,22 @@ const server = http.createServer(
         req.url,
 
         'http://localhost'
-
       );
 
       const path = url.pathname;
 
-
-      // ---------- PUBLIC ROOT ----------
+      // ---------- HOME ----------
 
       if (path === '/') {
 
         return sendJSON(res, 200, {
 
-          name: 'SMART TRADE BTST PRO',
+          status: 'ONLINE',
 
           version: CONFIG.VERSION,
 
-          status: 'RUNNING',
+          message:
+            'BTST PRO V2 WEBSOCKET',
 
           endpoints: [
 
@@ -3359,31 +3157,48 @@ const server = http.createServer(
 
             '/api/market/alerts',
 
-            '/api/market/profit-booking'
+            '/api/market/profit-booking',
 
+            '/api/market/news'
           ]
-
         });
-
       }
-
 
       // ---------- PUBLIC HEALTH ----------
 
       if (path === '/health') {
 
-        const health = getBTSTHealth();
+        return sendJSON(res, 200, {
 
-        delete health.lastError;
+          status: 'OK',
 
-        return sendJSON(
+          version: CONFIG.VERSION,
 
-          res, 200, health
+          instrumentReady:
+            state.instrumentReady,
 
-        );
+          stocks:
+            state.stocks.length,
 
+          options:
+            state.options.length,
+
+          newsWebSocketConnected:
+            newsWSConnected,
+
+          newsCacheCount:
+            cleanBTSTNewsCache().length,
+
+          lastScan:
+            state.lastScan,
+
+          ramMB:
+            ramUsage(),
+
+          time:
+            new Date().toISOString()
+        });
       }
-
 
       // ---------- PROTECTED API ----------
 
@@ -3392,28 +3207,24 @@ const server = http.createServer(
         return sendJSON(res, 401, {
 
           error: 'UNAUTHORIZED'
-
         });
-
       }
-
 
       // ---------- SCANNER STATUS ----------
 
       if (path === '/api/market/status') {
 
-        return sendJSON(res, 200, {
+        return sendJSON(
 
-          ...getBTSTHealth(),
+          res,
 
-          errors: state.errors.slice(-10)
+          200,
 
-        });
-
+          getBTSTHealth()
+        );
       }
 
-
-      // ---------- INSTRUMENTS ----------
+      // ---------- INSTRUMENT STATUS ----------
 
       if (
         path === '/api/market/instruments'
@@ -3421,45 +3232,49 @@ const server = http.createServer(
 
         return sendJSON(res, 200, {
 
-          stocks: state.stocks.length,
+          status: 'SUCCESS',
 
-          options: state.options.length,
+          stocks:
+            state.stocks.length,
+
+          options:
+            state.options.length,
 
           indexes: 0,
 
-          instruments: state.stocks
+          instrumentReady:
+            state.instrumentReady,
 
+          masterDate:
+            state.masterDate,
+
+          data: state.stocks
         });
-
       }
-
 
       // ---------- MANUAL SCAN ----------
 
       if (path === '/api/market/scan') {
 
-        if (!state.instrumentReady) {
+        if (!isBTSTScanTime()) {
 
-          return sendJSON(res, 503, {
+          return sendJSON(res, 200, {
 
-            status: 'INSTRUMENTS_NOT_READY'
+            status: 'OUTSIDE_SCAN_TIME',
 
+            scanTime:
+              '03:20 PM - 03:28 PM IST'
           });
-
         }
 
         const result = await scanBTST();
 
-        saveBTSTHistory();
-
         return sendJSON(
-
-          res, 200, result
-
+          res,
+          200,
+          result
         );
-
       }
-
 
       // ---------- LIVE SIGNALS ----------
 
@@ -3467,14 +3282,21 @@ const server = http.createServer(
 
         return sendJSON(res, 200, {
 
-          total: state.signals.length,
+          status: 'SUCCESS',
 
-          signals: state.signals
+          total:
+            state.signals.length,
 
+          signals:
+            state.signals,
+
+          data:
+            state.signals,
+
+          lastScan:
+            state.lastScan
         });
-
       }
-
 
       // ---------- LIVE ALERTS ----------
 
@@ -3482,66 +3304,95 @@ const server = http.createServer(
 
         return sendJSON(res, 200, {
 
-          total: state.alerts.length,
+          status: 'SUCCESS',
 
-          alerts: state.alerts
+          total:
+            state.alerts.length,
 
+          alerts:
+            state.alerts,
+
+          data:
+            state.alerts
         });
-
       }
-
 
       // ---------- PROFIT BOOKING ----------
 
       if (
-
-        path ===
-        '/api/market/profit-booking'
-
+        path === '/api/market/profit-booking'
       ) {
 
         return sendJSON(res, 200, {
+
+          status: 'SUCCESS',
 
           total:
             state.profitBooking.length,
 
           profitBooking:
+            state.profitBooking,
+
+          data:
             state.profitBooking
-
         });
-
       }
+
+      // ---------- LIVE NEWS DASHBOARD ----------
+
+      if (path === '/api/market/news') {
+
+        const news =
+          await fetchBTSTNews();
+
+        return sendJSON(res, 200, {
+
+          status: 'SUCCESS',
+
+          websocketConnected:
+            newsWSConnected,
+
+          newsAvailable:
+            btstNewsCache.available,
+
+          total: news.length,
+
+          news: news.slice(0, 100),
+
+          data: news.slice(0, 100)
+        });
+      }
+
+      // ---------- UNKNOWN ENDPOINT ----------
 
       return sendJSON(res, 404, {
 
         error: 'NOT_FOUND'
-
       });
 
     } catch (error) {
 
       addError(error.message);
 
+      console.error(
+        '[SERVER ERROR]',
+        error.message
+      );
+
       if (!res.headersSent) {
 
         return sendJSON(res, 500, {
 
           error: 'SERVER_ERROR'
-
         });
-
       }
 
       res.end();
-
     }
-
   }
-
 );
 
-
-// ---------- BACKGROUND STARTUP ----------
+// ---------- INITIALIZE BTST ----------
 
 async function initializeBTST() {
 
@@ -3551,20 +3402,8 @@ async function initializeBTST() {
 
   try {
 
-    if (!TOKEN) {
-
-      throw new Error(
-
-        'UPSTOX_ACCESS_TOKEN MISSING'
-
-      );
-
-    }
-
     console.log(
-
-      '[BACKGROUND INSTRUMENT LOADING]'
-
+      '[BTST INITIALIZING]'
     );
 
     const ready =
@@ -3572,49 +3411,23 @@ async function initializeBTST() {
 
     if (!ready) {
 
-      throw new Error(
-
-        'INSTRUMENT LOADING FAILED'
-
+      console.error(
+        '[INSTRUMENTS NOT READY]'
       );
 
-    }
-
-    console.log(
-
-      '[BTST INSTRUMENTS READY]'
-
-    );
-
-    if (NEWS_FEED_URL) {
-
-      await fetchBTSTNews();
-
-    } else {
-
-      console.warn(
-
-        '[NEWS API NOT CONFIGURED]'
-
-      );
-
+      return;
     }
 
     if (!servicesStarted) {
 
+      servicesStarted = true;
+
       startBTSTAutoScanner();
 
       startProfitMonitor();
-
-      servicesStarted = true;
-
     }
 
-    console.log(
-
-      '[BTST SCANNER READY]'
-
-    );
+    console.log('[BTST SCANNER READY]');
 
     logMemory();
 
@@ -3624,26 +3437,20 @@ async function initializeBTST() {
 
     console.error(
 
-      '[STARTUP ERROR]',
+      '[INITIALIZATION ERROR]',
 
       error.message
-
     );
 
   } finally {
 
     startupLoading = false;
-
   }
-
 }
 
-
-// ---------- START SERVER ----------
+// ---------- SERVER START ----------
 
 function start() {
-
-  loadBTSTHistory();
 
   server.listen(
 
@@ -3654,96 +3461,122 @@ function start() {
     () => {
 
       console.log(
-
-        'SMART TRADE BTST PRO V2 STARTED'
-
+        '[SERVER STARTED]',
+        CONFIG.PORT
       );
 
       console.log(
-
-        '[PORT]', CONFIG.PORT
-
+        '[VERSION]',
+        CONFIG.VERSION
       );
 
       console.log(
-
-        '[NSE F&O STOCKS ONLY]'
-
-      );
-
-      console.log(
-
         '[EMA 9/15 EXACT CROSS]'
-
       );
 
       console.log(
+        '[FUTURES OI INCREASE REQUIRED]'
+      );
 
+      console.log(
+        '[VOLUME 1.5X REQUIRED]'
+      );
+
+      console.log(
         '[LIVE NEWS REQUIRED]'
-
       );
 
       console.log(
-
         '[AUTO SCAN 03:20 PM IST]'
-
       );
 
       console.log(
-
         '[AUTO ORDER DISABLED]'
-
       );
+
+      loadBTSTHistory();
+
+      // ACTIVATE LIVE NEWS WEBSOCKET
+
+      startBTSTNewsService();
+
+      // RAM PROTECTION
 
       startRAMProtection();
 
+      // LOAD INSTRUMENTS
+
       initializeBTST();
 
-      // RETRY FAILED INSTRUMENT LOAD
+      // AUTOMATIC MASTER REFRESH
 
       setInterval(() => {
 
         if (
-
-          !state.instrumentReady &&
-
-          !startupLoading
-
+          !startupLoading &&
+          !state.running &&
+          !state.loading &&
+          (
+            !state.instrumentReady ||
+            state.masterDate !== istDate()
+          )
         ) {
 
           initializeBTST();
-
         }
 
-      }, 120000);
+      }, 60000);
 
-      // SAVE SIGNAL HISTORY
+      // AUTOMATIC HISTORY SAVE
 
-      setInterval(
+      setInterval(() => {
 
-        saveBTSTHistory,
+        saveBTSTHistory();
 
-        15000
+      }, 60000);
 
-      );
-
+      logMemory();
     }
-
   );
-
 }
-
 
 // ---------- SAFE SHUTDOWN ----------
 
+let shuttingDown = false;
+
 function shutdownBTST() {
 
+  if (shuttingDown) return;
+
+  shuttingDown = true;
+
+  console.log('[BTST SAFE SHUTDOWN]');
+
   saveBTSTHistory();
+
+  if (newsReconnectTimer) {
+
+    clearTimeout(newsReconnectTimer);
+  }
+
+  if (newsSocket) {
+
+    const socket = newsSocket;
+
+    newsSocket = null;
+
+    newsWSConnected = false;
+
+    try {
+
+      socket.close();
+
+    } catch (_) {}
+  }
 
   server.close(() => {
 
     process.exit(0);
-
   });
 
   setTimeout(() => {
@@ -3751,28 +3584,31 @@ function shutdownBTST() {
     process.exit(0);
 
   }, 5000).unref();
-
 }
 
-process.once(
-
+process.on(
   'SIGTERM',
-
   shutdownBTST
-
 );
 
-process.once(
-
+process.on(
   'SIGINT',
-
   shutdownBTST
-
 );
 
+// ---------- SERVER ERROR ----------
 
-// ---------- FINAL START ----------
+server.on('error', error => {
+
+  console.error(
+    '[SERVER START ERROR]',
+    error.message
+  );
+
+  process.exit(1);
+});
+
+// ---------- START APPLICATION ----------
 
 start();
-
 
