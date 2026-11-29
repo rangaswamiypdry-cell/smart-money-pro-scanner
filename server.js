@@ -3047,80 +3047,77 @@ async function start() {
 
   loadBTSTHistory();
 
-  try {
-
-    if (TOKEN) {
-
-      await loadInstruments();
-
-      lastMasterDate = istDate();
-
-    }
-
-  } catch (error) {
-
-    console.error(
-
-      '[STARTUP ERROR]',
-
-      error.message
-
-    );
-
-  }
-
   server.listen(
-
     CONFIG.PORT,
-
     '0.0.0.0',
 
-    () => {
+    async () => {
 
       console.log(
         'SMART TRADE BTST PRO STARTED'
       );
 
-      console.log(
-        'PORT:', CONFIG.PORT
-      );
+      console.log('PORT:', CONFIG.PORT);
 
-      console.log(
-        'NSE F&O STOCKS ONLY'
-      );
+      console.log('NSE F&O STOCKS ONLY');
+      console.log('AUTOMATIC 3:20 PM SCAN');
+      console.log('NEWS CONFIRMATION REQUIRED');
+      console.log('BTST CE BUY / PE BUY');
+      console.log('AUTOMATIC STRIKE SELECTION');
+      console.log('NEXT DAY PROFIT BOOKING');
+      console.log('MANUAL TRADE ONLY');
 
-      console.log(
-        'AUTOMATIC 3:20 PM SCAN'
-      );
+      try {
 
-      console.log(
-        'NEWS CONFIRMATION REQUIRED'
-      );
+        if (!TOKEN) {
+          throw new Error(
+            'UPSTOX_ACCESS_TOKEN MISSING'
+          );
+        }
 
-      console.log(
-        'BTST CE BUY / PE BUY'
-      );
+        console.log(
+          '[BACKGROUND INSTRUMENT LOADING]'
+        );
 
-      console.log(
-        'AUTOMATIC STRIKE SELECTION'
-      );
+        await loadInstruments();
 
-      console.log(
-        'NEXT DAY PROFIT BOOKING'
-      );
+        if (!state.stocks.length ||
+            !state.options.length) {
+          throw new Error(
+            'INSTRUMENT DATA EMPTY'
+          );
+        }
 
-      console.log(
-        'MANUAL TRADE ONLY'
-      );
+        lastMasterDate = istDate();
 
-      startBTSTAutoScanner();
+        console.log(
+          '[INSTRUMENT LOADING SUCCESS]'
+        );
 
-      startProfitMonitor();
+        console.log(
+          '[RAM USAGE MB]',
+          Math.round(
+            process.memoryUsage().rss / 1048576
+          )
+        );
 
-      setInterval(
-        saveBTSTHistory,
-        15000
-      );
+        startBTSTAutoScanner();
+
+        startProfitMonitor();
+
+        setInterval(
+          saveBTSTHistory,
+          15000
+        );
+
+      } catch (error) {
+
+        console.error(
+          '[STARTUP ERROR]',
+          error.message
+        );
+
+      }
 
     }
 
