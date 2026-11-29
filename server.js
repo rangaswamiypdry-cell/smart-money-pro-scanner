@@ -294,7 +294,7 @@ async function* streamInstruments() {
   let item = '';
   let depth = 0;
   let inString = false;
-  let escaped = false.0;
+  let escaped = false;
 
   try {
 
