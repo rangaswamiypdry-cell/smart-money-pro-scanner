@@ -196,27 +196,109 @@ function expiryOf(value) {
 
 async function loadInstruments() {
 
-  const response = await fetch(MASTER_URL, {
-    signal: AbortSignal.timeout(60000)
-  });
+   const response = await fetch(
+    'https://assets.upstox.com/market-quote/instruments/exchange/NSE.json.gz',
+    {
+      signal: AbortSignal.timeout(60000)
+    }
+  );
 
   if (!response.ok) {
-
     throw new Error(
-      'Instrument master download failed'
+      'NSE instrument download failed'
     );
+  }
+
+  const { Readable } = require('stream');
+  const zlib = require('zlib');
+
+  const stream = Readable
+    .fromWeb(response.body)
+    .pipe(zlib.createGunzip());
+
+  stream.setEncoding('utf8');
+
+  const records = [];
+
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  let item = '';
+
+  for await (const chunk of stream) {
+
+    for (const ch of chunk) {
+
+      if (depth === 0) {
+
+        if (ch !== '{') continue;
+
+        depth = 1;
+        item = '{';
+        continue;
+
+      }
+
+      item += ch;
+
+      if (inString) {
+
+        if (escaped) {
+          escaped = false;
+        } else if (ch === '\\') {
+          escaped = true;
+        } else if (ch === '"') {
+          inString = false;
+        }
+
+        continue;
+
+      }
+
+      if (ch === '"') {
+        inString = true;
+      } else if (ch === '{') {
+        depth++;
+      } else if (ch === '}') {
+        depth--;
+      }
+
+      if (depth === 0) {
+
+        const x = JSON.parse(item);
+
+        if (
+          x.segment === 'NSE_FO' &&
+          x.underlying_type === 'EQUITY' &&
+          ['FUT', 'CE', 'PE'].includes(
+            x.instrument_type
+          ) &&
+          expiryOf(x.expiry) >= istDate()
+        ) {
+
+          records.push(x);
+
+        }
+
+        item = '';
+
+      }
+
+    }
 
   }
 
-  const zlib = require('zlib');
-
-  const buffer = Buffer.from(
-    await response.arrayBuffer()
+  console.log(
+    '[NSE FILTERED RECORDS]',
+    records.length
   );
 
-  const records = JSON.parse(
-    zlib.gunzipSync(buffer).toString('utf8')
-  );
+  console.log(
+    '[RAM USAGE MB]',
+    Math.round(
+      process.memoryUsage().rss / 1048576
+    )
+  ); 
 
   const today = istDate();
 
