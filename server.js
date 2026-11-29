@@ -1350,19 +1350,22 @@ async function fetchBTSTNews() {
         Accept: 'application/json'
       };
 
-      if (NEWS_API_KEY) {
+     const newsUrl = new URL(NEWS_FEED_URL);
 
-        headers.Authorization =
-          'Bearer ' + NEWS_API_KEY;
-      }
+if (NEWS_API_KEY) {
+  newsUrl.searchParams.set(
+    'apikey',
+    NEWS_API_KEY
+  );
+}
 
-      const response = await fetch(
-        NEWS_FEED_URL,
-        {
-          headers,
-          signal: AbortSignal.timeout(30000)
-        }
-      );
+const response = await fetch(
+  newsUrl.toString(),
+  {
+    headers,
+    signal: AbortSignal.timeout(30000)
+  }
+);
 
       if (!response.ok) {
 
