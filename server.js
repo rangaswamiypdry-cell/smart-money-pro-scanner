@@ -1085,7 +1085,19 @@ function findBTSTNewsSymbol(raw) {
   );
 
   if (!headline) return '';
+  // COMPANY BUSINESS NEWS FILTER
 
+  const businessPattern =
+    /\b(PROFIT|LOSS|REVENUE|EARNINGS|RESULTS|ORDER|CONTRACT|DEAL|ACQUISITION|MERGER|DIVIDEND|GUIDANCE|APPROVAL|INVESTMENT|STAKE|DEFAULT|DEBT|REGULATORY|FRAUD|PENALTY|SALES|EXPANSION)\b/i;
+
+  if (!businessPattern.test(headline)) {
+
+    console.log(
+      '[NEWS REJECT] NON BUSINESS NEWS'
+    );
+
+    return '';
+  }
   // BROKER RECOMMENDATION REJECT
 
   const brokerPattern =
@@ -1284,7 +1296,17 @@ function addBTSTNews(raw) {
 
   let sentiment =
   detectBTSTNewsSentiment(raw);
+   // NEUTRAL NEWS CACHE REJECTION
 
+  if (sentiment === 'neutral') {
+
+    console.log(
+      '[NEWS REJECT] NEUTRAL SENTIMENT',
+      symbol
+    );
+
+    return false;
+  }
   if (sentiment === 'bullish') {
 
     sentiment = 'positive';
