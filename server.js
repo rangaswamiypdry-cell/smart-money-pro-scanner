@@ -1072,45 +1072,77 @@ function cleanBTSTNewsCache() {
 
 function findBTSTNewsSymbol(raw) {
 
-  const explicit = String(
-    raw.symbol || raw.ticker || ''
-  ).trim().toUpperCase();
-
-  if (explicit) {
-
-    const stock = state.stocks.find(
-      x => String(x.symbol)
-        .toUpperCase() === explicit
-    );
-
-    return stock ? explicit : '';
-  }
-
   const normalize = value =>
     String(value || '')
       .toUpperCase()
       .replace(/\b(LIMITED|LTD)\b/g, '')
       .replace(/[^A-Z0-9]+/g, ' ')
+      .replace(/\s+/g, ' ')
       .trim();
 
   const headline = normalize(
     raw.title || raw.headline
   );
 
+  if (!headline) return '';
+
+  // BROKER RECOMMENDATION REJECT
+
+  const brokerPattern =
+    /\b(RECOMMENDS?|TOP PICKS?|STOCK PICKS?|BUY CALL|SELL CALL|STOCKS TO BUY|BULLISH ON|BEARISH ON|TARGET PRICE|SEES NIFTY)\b/i;
+
+  if (brokerPattern.test(headline)) {
+
+    console.log(
+      '[NEWS REJECT] BROKER RECOMMENDATION'
+    );
+
+    return '';
+  }
+
+  const explicit = normalize(
+    raw.symbol || raw.ticker || ''
+  );
+
   const matches = state.stocks.filter(x => {
+
+    const symbol = normalize(x.symbol);
 
     const name = normalize(x.name);
 
-    return (
+    const symbolMatch =
+      symbol.length >= 3 &&
+      (' ' + headline + ' ')
+        .includes(' ' + symbol + ' ');
+
+    const nameMatch =
       name.length >= 5 &&
       (' ' + headline + ' ')
-        .includes(' ' + name + ' ')
-    );
+        .includes(' ' + name + ' ');
+
+    return symbolMatch || nameMatch;
   });
 
-  return matches.length === 1
-    ? String(matches[0].symbol).toUpperCase()
-    : '';
+  // MULTIPLE STOCK NEWS REJECT
+
+  if (matches.length !== 1) {
+
+    return '';
+  }
+
+  const stock = matches[0];
+
+  if (
+    explicit &&
+    explicit !== normalize(stock.symbol)
+  ) {
+
+    return '';
+  }
+
+  return String(stock.symbol)
+    .trim()
+    .toUpperCase();
 }
 
 // ---------- NEWS DATE NORMALIZATION ----------
@@ -1138,7 +1170,94 @@ function getBTSTNewsDate(raw) {
 }
 
 // ---------- DUPLICATE NEWS PROTECTION ----------
+// ---------- SMART NEWS SENTIMENT ----------
 
+function detectBTSTNewsSentiment(raw) {
+
+  const headline = String(
+    raw.headline || raw.title || ''
+  ).toLowerCase();
+
+  if (!headline) return 'neutral';
+
+  const uncertainPattern =
+    /\b(may|might|could|expected|expects|likely|rumou?r|speculation|unconfirmed|denies|denied)\b/i;
+
+  if (uncertainPattern.test(headline)) {
+    return 'neutral';
+  }
+
+  const negationPattern =
+    /\b(no|not|never|without|fails? to|failed to)\b/i;
+
+  if (negationPattern.test(headline)) {
+    return 'neutral';
+  }
+
+  const positivePatterns = [
+
+    /\b(wins?|bags?|secures?|awarded)\b.{0,60}\b(order|contract|deal)\b/i,
+
+    /\b(net profit|quarterly profit|revenue)\b.{0,35}\b(rises?|jumps?|surges?|grows?|increases?)\b/i,
+
+    /\b(raises?|increases?)\b.{0,30}\b(guidance|profit forecast)\b/i,
+
+    /\b(receives?|gets?|secures?)\b.{0,40}\b(regulatory approval|usfda approval)\b/i,
+
+    /\b(returns? to profit|turns? profitable)\b/i
+  ];
+
+  const negativePatterns = [
+
+    /\b(net profit|quarterly profit|revenue)\b.{0,35}\b(falls?|drops?|declines?|slumps?|decreases?)\b/i,
+
+    /\b(reports?|posts?)\b.{0,30}\b(net loss|quarterly loss)\b/i,
+
+    /\b(loses?|cancels?)\b.{0,40}\b(order|contract|deal)\b/i,
+
+    /\b(cuts?|lowers?|reduces?)\b.{0,30}\b(guidance|profit forecast)\b/i,
+
+    /\b(defaults? on debt|fraud charges|regulatory ban)\b/i
+  ];
+
+  const positive = positivePatterns.some(
+    pattern => pattern.test(headline)
+  );
+
+  const negative = negativePatterns.some(
+    pattern => pattern.test(headline)
+  );
+
+  if (positive && negative) {
+    return 'neutral';
+  }
+
+  const providerSentiment = String(
+    raw.sentiment || ''
+  ).trim().toLowerCase();
+
+  if (positive) {
+
+    if (
+      providerSentiment === 'negative' ||
+      providerSentiment === 'bearish'
+    ) return 'neutral';
+
+    return 'positive';
+  }
+
+  if (negative) {
+
+    if (
+      providerSentiment === 'positive' ||
+      providerSentiment === 'bullish'
+    ) return 'neutral';
+
+    return 'negative';
+  }
+
+  return 'neutral';
+      }
 function addBTSTNews(raw) {
 
   if (!raw || typeof raw !== 'object') {
@@ -1163,9 +1282,8 @@ function addBTSTNews(raw) {
     now - time > BTST_NEWS_MAX_AGE
   ) return false;
 
-  let sentiment = String(
-    raw.sentiment || 'neutral'
-  ).trim().toLowerCase();
+  let sentiment =
+  detectBTSTNewsSentiment(raw);
 
   if (sentiment === 'bullish') {
 
