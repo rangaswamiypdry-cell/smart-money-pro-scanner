@@ -3356,7 +3356,22 @@ const HISTORY_FILE =
 let startupLoading = false;
 let servicesStarted = false;
 let shuttingDown = false;
+function startProfitMonitor() {
 
+  setInterval(() => {
+
+    if (shuttingDown) return;
+
+    monitorBTSTProfit().catch(error => {
+      addError(error.message);
+    });
+
+  }, 15000);
+
+  console.log(
+    '[NEXT DAY PROFIT MONITOR STARTED]'
+  );
+}
 // ---------- SIGNAL HISTORY SAVE ----------
 
 function saveBTSTHistory() {
